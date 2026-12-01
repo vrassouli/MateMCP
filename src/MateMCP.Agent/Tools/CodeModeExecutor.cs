@@ -165,11 +165,50 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
                     imageBlocks = content.Count(block => block is ImageContentBlock)
                 }, JsonOptions);
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                Interlocked.Increment(ref failures);
+                await audit.WriteAsync("codemode.tool", name, "cancelled", CancellationToken.None);
+                throw;
+            }
             catch (Exception ex)
             {
                 Interlocked.Increment(ref failures);
-                await audit.WriteAsync("codemode.tool", name, $"failed:{ex.GetType().Name}", CancellationToken.None);
-                throw;
+                var errorText = string.IsNullOrWhiteSpace(ex.Message)
+                    ? $"Tool '{name}' failed ({ex.GetType().Name})."
+                    : ex.Message;
+                if (errorText.Length > 8_000) errorText = errorText[..8_000] + "…";
+
+                var content = new ContentBlock[] { new TextContentBlock { Text = errorText } };
+                var contentBytes = Encoding.UTF8.GetByteCount(errorText);
+                if (contentBytes > MaxSingleToolResultBytes)
+                    throw new InvalidOperationException($"Tool '{name}' error details exceed the {MaxSingleToolResultBytes} byte result limit.", ex);
+
+                var totalBytes = Interlocked.Add(ref intermediateBytes, contentBytes);
+                if (totalBytes > MaxIntermediateBytes)
+                    throw new InvalidOperationException($"Code Mode exceeded the {MaxIntermediateBytes} byte intermediate-output limit.", ex);
+
+                var id = $"call-{callNumber}";
+                lock (contentLock)
+                    calls.Add(id, new ToolCallRecord(id, name, true, errorText, content, contentBytes));
+
+                await audit.WriteAsync(
+                    "codemode.tool",
+                    name,
+                    $"error:{ex.GetType().Name}:durationMs={callStopwatch.ElapsedMilliseconds}:bytes={contentBytes}",
+                    CancellationToken.None);
+
+                // Preserve normal MCP tool-call semantics: a tool failure is a result the
+                // program can inspect and branch on, not a failure of the whole Code Mode run.
+                return JsonSerializer.Serialize(new
+                {
+                    id,
+                    name,
+                    isError = true,
+                    text = errorText,
+                    contentBlocks = 1,
+                    imageBlocks = 0
+                }, JsonOptions);
             }
             finally
             {
