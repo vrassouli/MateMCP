@@ -77,6 +77,8 @@ return {
 - tools.parallel([{ name, arguments }]) starts a batch of one to four calls concurrently and returns the results in input order.
 - tools.include(callId) includes that completed call's original content blocks (including an image, when present) in the final MCP response. Intermediate content is not echoed by default.
 
+A tool-method exception is normalized to a normal tool result with `isError: true`, bounded error text, and a per-tool audit event. The JavaScript program may inspect that result and continue or branch to another call, matching MCP's tool-error semantics. Cancellation and Code Mode execution-limit violations still terminate the execution rather than being converted into ordinary tool errors.
+
 The JavaScript boundary is intentionally synchronous in v1: tools.call waits for the underlying asynchronous .NET tool operation before returning to JavaScript. Use tools.parallel for bounded concurrency rather than JavaScript await/Promise.all. This keeps the runtime behavior explicit and avoids promising top-level-await semantics that the selected Jint configuration does not provide.
 
 ## Allow-list

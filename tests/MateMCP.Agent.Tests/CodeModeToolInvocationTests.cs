@@ -102,6 +102,76 @@ public sealed class CodeModeToolInvocationTests : IDisposable
         Assert.DoesNotContain(auditEntries, entry => entry.Capability == "filesystem.stat" && entry.Project == "Denied");
     }
 
+    [Fact]
+    public async Task Browser_tool_approval_is_requested_and_denial_is_preserved_through_Code_Mode()
+    {
+        Directory.CreateDirectory(_root);
+        var options = new MateOptions { ApprovalTimeoutSeconds = 30 };
+        var monitor = new StaticOptionsMonitor<MateOptions>(options);
+        var audit = new AuditLog(Path.Combine(_root, "approval-audit.jsonl"));
+        var presence = new CompanionNotificationPresence();
+        presence.MarkReady();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHttpClient();
+        services.AddSingleton<IOptionsMonitor<MateOptions>>(monitor);
+        services.AddSingleton<IOptions<MateOptions>>(Options.Create(options));
+        services.AddSingleton(new ProjectRegistry(monitor));
+        services.AddSingleton(audit);
+        services.AddSingleton(new SkillMemoryStore(new ProjectRegistry(monitor), Path.Combine(_root, "approval-memory.json")));
+        services.AddSingleton(new ProjectConfigurationService(new ConfigurationBuilder().AddInMemoryCollection().Build()));
+        services.AddSingleton<AgentCredentialStore>();
+        services.AddSingleton(new ApprovalPolicyStore(Path.Combine(_root, "approval-policies.json")));
+        services.AddSingleton(new AgentAccessModeStore(Path.Combine(_root, "agent-access-mode.json")));
+        services.AddSingleton(presence);
+        services.AddSingleton(new LocalNotificationService(NullLogger<LocalNotificationService>.Instance, presence));
+        services.AddSingleton<ICredentialStore>(new UserSecretStore(Path.Combine(_root, "approval-secrets", "index.json")));
+        services.AddSingleton(new CredentialInjectionRateLimiter(Options.Create(options)));
+        services.AddSingleton<ApprovalService>();
+        services.AddSingleton<ICodeModeExecutor, CodeModeExecutor>();
+
+        using var rootServices = services.BuildServiceProvider();
+        await using var requestScope = rootServices.CreateAsyncScope();
+        var requestServices = requestScope.ServiceProvider;
+        var transport = new TestTransport();
+        await using var server = McpServer.Create(transport, new McpServerOptions(), NullLoggerFactory.Instance, requestServices);
+        var executor = requestServices.GetRequiredService<ICodeModeExecutor>();
+        var approvalService = requestServices.GetRequiredService<ApprovalService>();
+        var user = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, "local-mcp-client")],
+            authenticationType: "MateMCP.LocalBearer"));
+
+        var executionTask = executor.ExecuteAsync(
+            "const result = tools.call('browser_open', { url: 'https://example.com' }); return { isError: result.isError, text: result.text };",
+            user, server, requestServices, CancellationToken.None);
+
+        PendingApproval? pending = null;
+        for (var attempt = 0; attempt < 100 && pending is null; attempt++)
+        {
+            pending = approvalService.GetPending().FirstOrDefault();
+            if (pending is null) await Task.Delay(20);
+        }
+
+        Assert.NotNull(pending);
+        Assert.Equal("browser.navigate", pending.Capability);
+        Assert.True(approvalService.Decide(pending.Id, ApprovalDecision.Deny));
+
+        var resultBlocks = await executionTask.WaitAsync(TimeSpan.FromSeconds(5));
+        var resultText = Assert.IsType<TextContentBlock>(Assert.Single(resultBlocks)).Text;
+        using (var document = JsonDocument.Parse(resultText))
+        {
+            var result = document.RootElement.GetProperty("result");
+            Assert.True(result.GetProperty("isError").GetBoolean());
+            Assert.Contains("denied by the local user", result.GetProperty("text").GetString(), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(1, document.RootElement.GetProperty("metrics").GetProperty("toolFailures").GetInt32());
+        }
+
+        var entries = await audit.ReadAsync(100);
+        Assert.Contains(entries, entry => entry.Capability == "approval" && entry.Result.Contains("decision:deny", StringComparison.Ordinal));
+        Assert.Contains(entries, entry => entry.Capability == "browser.navigate" && entry.Result == "denied:approval");
+        Assert.Contains(entries, entry => entry.Capability == "codemode.tool" && entry.Target == "browser_open" && entry.Result.StartsWith("error:", StringComparison.Ordinal));
+    }
+
     public void Dispose()
     {
         try { if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true); }
