@@ -6,7 +6,7 @@ Issue: [#369 — Prototype native Code Mode execution and benchmark against trad
 
 The codemode_execute tool lets an AI client submit one bounded JavaScript program that composes an allow-listed set of existing MateMCP tools. The JavaScript can inspect tool schemas, make sequential or conditional calls, run a small parallel batch, and return one compact result. It is an additional MCP entry point; it does not replace the individual tools.
 
-The first version is deliberately read/inspect-oriented. It does not expose a general shell, file writes, project registration, credential access, or desktop input.
+The first version is deliberately read/inspect-oriented. It does not expose a general shell, file writes, project registration, credential access, or desktop input. The top-level tool requires the existing mcp:shell OAuth scope because its approved browser-navigation and viewport tools are classified as host-control operations by Relay; it does not grant shell execution or writes to the JavaScript program.
 
 ## Request and invocation flow
 
