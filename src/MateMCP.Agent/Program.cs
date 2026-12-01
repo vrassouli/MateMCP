@@ -46,6 +46,7 @@ builder.WebHost.ConfigureKestrel(kestrel =>
 builder.Services.AddSingleton(credentialStore);
 builder.Services.AddSingleton(agentLogStore);
 builder.Services.AddSingleton(new LocalAccessCredential(localAccessToken));
+builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton(new EnrollmentStateStore(userConfigPath));
 builder.Services.AddSingleton<DeviceManagementService>();
 builder.Services.AddSingleton<UserSecretStore>();

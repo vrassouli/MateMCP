@@ -5,7 +5,7 @@ using ModelContextProtocol.Server;
 namespace MateMCP.Agent.Tools;
 
 [McpServerToolType]
-public sealed class CodeModeTools(CodeModeExecutor executor)
+public sealed class CodeModeTools(CodeModeExecutor executor, IHttpContextAccessor httpContextAccessor)
 {
     [McpServerTool(
         Name = "codemode_execute",
@@ -20,7 +20,16 @@ public sealed class CodeModeTools(CodeModeExecutor executor)
         RequestContext<CallToolRequestParams> request,
         CancellationToken cancellationToken = default)
     {
-        var user = request.User ?? throw new InvalidOperationException("Code Mode requires an authenticated MCP caller.");
+        // Some Streamable HTTP SDK versions do not copy HttpContext.User into the
+        // RequestContext.User property for stateless requests. Prefer the SDK principal
+        // when present, then fall back to the principal created by BearerTokenMiddleware.
+        var user = request.User?.Identity?.IsAuthenticated == true
+            ? request.User
+            : httpContextAccessor.HttpContext?.User;
+
+        if (user?.Identity?.IsAuthenticated != true)
+            throw new InvalidOperationException("Code Mode requires an authenticated local MCP caller.");
+
         return executor.ExecuteAsync(code, user, request.Server, cancellationToken);
     }
 }

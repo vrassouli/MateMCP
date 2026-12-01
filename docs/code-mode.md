@@ -29,6 +29,10 @@ flowchart TD
 
 The top-level codemode_execute request uses the normal Agent MCP endpoint and therefore enters the existing bearer-token middleware, MCP rate limiter, and AgentActivityGate request lease.
 
+### Local request identity
+
+The Agent bearer middleware validates the local access token in constant time and assigns a minimal authenticated `MateMCP.LocalBearer` principal to that MCP HTTP request. Its identity is `local-mcp-client`; it carries no human-account or administrative roles. Some stateless Streamable HTTP SDK versions do not copy `HttpContext.User` into `RequestContext.User`, so `CodeModeTools` uses the SDK principal when present and otherwise reads the already-authenticated request principal through `IHttpContextAccessor`. It fails closed if neither is authenticated. This principal represents the holder of the local Agent credential only; it does not create a Relay/OAuth account identity or grant any role.
+
 For each internal invocation, Code Mode creates the same SDK McpServerTool representation from the original annotated tool method and calls McpServerTool.InvokeAsync with:
 - the active McpServer instance and current authenticated ClaimsPrincipal;
 - the same request-scoped service provider used by the Code Mode execution;
