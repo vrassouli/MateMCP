@@ -11,8 +11,18 @@ using ModelContextProtocol.Server;
 
 namespace MateMCP.Agent.Tools;
 
+public interface ICodeModeExecutor
+{
+    Task<IEnumerable<ContentBlock>> ExecuteAsync(
+        string source,
+        ClaimsPrincipal user,
+        McpServer server,
+        IServiceProvider requestServices,
+        CancellationToken cancellationToken);
+}
+
 /// <summary>Composes existing MCP tools through the SDK's own argument binding and invocation path.</summary>
-public sealed class CodeModeExecutor(IServiceScopeFactory scopeFactory, AuditLog audit)
+public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
 {
     public const int MaxToolCalls = 32;
     public const int MaxConcurrentToolCalls = 4;
@@ -39,10 +49,12 @@ public sealed class CodeModeExecutor(IServiceScopeFactory scopeFactory, AuditLog
         string source,
         ClaimsPrincipal user,
         McpServer server,
+        IServiceProvider requestServices,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(user);
         ArgumentNullException.ThrowIfNull(server);
+        ArgumentNullException.ThrowIfNull(requestServices);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(MaxExecutionTime);
         var ct = timeout.Token;
@@ -57,8 +69,9 @@ public sealed class CodeModeExecutor(IServiceScopeFactory scopeFactory, AuditLog
         var contentLock = new object();
         using var concurrency = new SemaphoreSlim(MaxConcurrentToolCalls, MaxConcurrentToolCalls);
 
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var tools = CreateToolCatalog(scope.ServiceProvider);
+        // Reuse the incoming MCP request scope. Creating a second scope here would
+        // give internal tool calls different scoped dependencies from the outer call.
+        var tools = CreateToolCatalog(requestServices);
         var catalogJson = JsonSerializer.Serialize(tools.Values
             .OrderBy(tool => tool.Name, StringComparer.Ordinal)
             .Select(tool => new
@@ -106,7 +119,7 @@ public sealed class CodeModeExecutor(IServiceScopeFactory scopeFactory, AuditLog
                 };
                 var requestContext = new RequestContext<CallToolRequestParams>(server, rpcRequest, parameters)
                 {
-                    Services = scope.ServiceProvider,
+                    Services = requestServices,
                     User = user,
                     MatchedPrimitive = registered.Tool
                 };

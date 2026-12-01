@@ -35,7 +35,7 @@ The Agent bearer middleware validates the local access token in constant time an
 
 For each internal invocation, Code Mode creates the same SDK McpServerTool representation from the original annotated tool method and calls McpServerTool.InvokeAsync with:
 - the active McpServer instance and current authenticated ClaimsPrincipal;
-- the same request-scoped service provider used by the Code Mode execution;
+- the exact request-scoped service provider supplied by the incoming MCP request (Code Mode does not create a second scope);
 - the original tool's MCP argument binder and protocol schema.
 
 The original method is executed. Project-root/read checks, browser/visual approvals, and existing tool audit calls remain inside those methods; Code Mode does not substitute its own project authorization or approval decision.

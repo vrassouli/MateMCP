@@ -5,7 +5,7 @@ using ModelContextProtocol.Server;
 namespace MateMCP.Agent.Tools;
 
 [McpServerToolType]
-public sealed class CodeModeTools(CodeModeExecutor executor, IHttpContextAccessor httpContextAccessor)
+public sealed class CodeModeTools(ICodeModeExecutor executor, IHttpContextAccessor httpContextAccessor)
 {
     [McpServerTool(
         Name = "codemode_execute",
@@ -30,6 +30,8 @@ public sealed class CodeModeTools(CodeModeExecutor executor, IHttpContextAccesso
         if (user?.Identity?.IsAuthenticated != true)
             throw new InvalidOperationException("Code Mode requires an authenticated local MCP caller.");
 
-        return executor.ExecuteAsync(code, user, request.Server, cancellationToken);
+        var requestServices = request.Services
+            ?? throw new InvalidOperationException("Code Mode requires the active MCP request service provider.");
+        return executor.ExecuteAsync(code, user, request.Server, requestServices, cancellationToken);
     }
 }
