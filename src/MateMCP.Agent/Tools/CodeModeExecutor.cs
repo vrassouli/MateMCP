@@ -1,0 +1,336 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Security.Claims;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using MateMCP.Agent.Audit;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+
+namespace MateMCP.Agent.Tools;
+
+/// <summary>Composes existing MCP tools through the SDK's own argument binding and invocation path.</summary>
+public sealed class CodeModeExecutor(IServiceScopeFactory scopeFactory, AuditLog audit)
+{
+    public const int MaxToolCalls = 32;
+    public const int MaxConcurrentToolCalls = 4;
+    public const int MaxArgumentsBytes = 64 * 1024;
+    public const int MaxSingleToolResultBytes = 2 * 1024 * 1024;
+    public const int MaxIntermediateBytes = 6 * 1024 * 1024;
+    private static readonly TimeSpan MaxExecutionTime = TimeSpan.FromSeconds(90);
+
+    private static readonly string[] AllowedToolNameArray =
+    [
+        "project_list", "project_get", "project_resolve",
+        "filesystem_projects", "filesystem_list", "filesystem_stat", "filesystem_read",
+        "browser_open", "browser_snapshot", "browser_screenshot", "browser_set_viewport",
+        "browser_reload", "browser_back", "browser_forward", "browser_diagnostics", "browser_wait_for",
+        "visual_viewports", "visual_capture", "visual_compare"
+    ];
+
+    public static IReadOnlyList<string> AllowedToolNames { get; } = Array.AsReadOnly(AllowedToolNameArray);
+    private static readonly HashSet<string> AllowedTools = new(AllowedToolNames, StringComparer.Ordinal);
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly CodeModeScriptRuntime _runtime = new();
+
+    public async Task<IEnumerable<ContentBlock>> ExecuteAsync(
+        string source,
+        ClaimsPrincipal user,
+        McpServer server,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(server);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(MaxExecutionTime);
+        var ct = timeout.Token;
+        var stopwatch = Stopwatch.StartNew();
+        var internalCalls = 0;
+        var failures = 0;
+        long argumentBytes = 0;
+        long intermediateBytes = 0;
+        var calls = new Dictionary<string, ToolCallRecord>(StringComparer.Ordinal);
+        var selectedContent = new List<ContentBlock>();
+        var selectedIds = new HashSet<string>(StringComparer.Ordinal);
+        var contentLock = new object();
+        using var concurrency = new SemaphoreSlim(MaxConcurrentToolCalls, MaxConcurrentToolCalls);
+
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var tools = CreateToolCatalog(scope.ServiceProvider);
+        var catalogJson = JsonSerializer.Serialize(tools.Values
+            .OrderBy(tool => tool.Name, StringComparer.Ordinal)
+            .Select(tool => new
+            {
+                name = tool.Name,
+                description = tool.Tool.ProtocolTool.Description,
+                inputSchema = tool.Tool.ProtocolTool.InputSchema
+            }), JsonOptions);
+
+        async Task<string> InvokeToolAsync(string name, string argumentsJson, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!tools.TryGetValue(name, out var registered))
+                throw new InvalidOperationException($"Tool '{name}' is not available in Code Mode.");
+
+            var callNumber = Interlocked.Increment(ref internalCalls);
+            if (callNumber > MaxToolCalls)
+                throw new InvalidOperationException($"Code Mode exceeded the limit of {MaxToolCalls} internal tool calls.");
+
+            var argumentSize = Encoding.UTF8.GetByteCount(argumentsJson);
+            if (argumentSize > MaxArgumentsBytes)
+                throw new InvalidOperationException($"Arguments for '{name}' exceed the {MaxArgumentsBytes} byte limit.");
+            Interlocked.Add(ref argumentBytes, argumentSize);
+
+            using var argumentDocument = JsonDocument.Parse(argumentsJson);
+            if (argumentDocument.RootElement.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException("Tool arguments must be a JSON object.", nameof(argumentsJson));
+
+            var argumentMap = argumentDocument.RootElement.EnumerateObject()
+                .ToDictionary(property => property.Name, property => property.Value.Clone(), StringComparer.Ordinal);
+            var parameters = new CallToolRequestParams
+            {
+                Name = name,
+                Arguments = argumentMap
+            };
+
+            await concurrency.WaitAsync(token);
+            var callStopwatch = Stopwatch.StartNew();
+            try
+            {
+                var rpcRequest = new JsonRpcRequest
+                {
+                    Method = "tools/call",
+                    Params = JsonSerializer.SerializeToNode(parameters, JsonOptions)
+                };
+                var requestContext = new RequestContext<CallToolRequestParams>(server, rpcRequest, parameters)
+                {
+                    Services = scope.ServiceProvider,
+                    User = user,
+                    MatchedPrimitive = registered.Tool
+                };
+
+                var result = await registered.Tool.InvokeAsync(requestContext, token);
+                var content = result.Content?.ToArray() ?? [];
+                var contentBytes = GetContentBytes(content);
+                var structuredJson = result.StructuredContent is null
+                    ? null
+                    : JsonSerializer.Serialize(result.StructuredContent, JsonOptions);
+                contentBytes = checked(contentBytes + (structuredJson is null ? 0 : Encoding.UTF8.GetByteCount(structuredJson)));
+
+                if (contentBytes > MaxSingleToolResultBytes)
+                    throw new InvalidOperationException($"Tool '{name}' returned more than the {MaxSingleToolResultBytes} byte result limit.");
+
+                var totalBytes = Interlocked.Add(ref intermediateBytes, contentBytes);
+                if (totalBytes > MaxIntermediateBytes)
+                    throw new InvalidOperationException($"Code Mode exceeded the {MaxIntermediateBytes} byte intermediate-output limit.");
+
+                var text = string.Join("\n", content.OfType<TextContentBlock>().Select(block => block.Text));
+                if (structuredJson is not null)
+                    text = string.IsNullOrEmpty(text) ? structuredJson : text + "\n" + structuredJson;
+
+                var isError = result.IsError == true;
+                var id = $"call-{callNumber}";
+                var record = new ToolCallRecord(id, name, isError, text, content, contentBytes);
+                lock (contentLock) calls.Add(id, record);
+                if (isError) Interlocked.Increment(ref failures);
+
+                await audit.WriteAsync(
+                    "codemode.tool",
+                    name,
+                    $"{(isError ? "error" : "ok")}:durationMs={callStopwatch.ElapsedMilliseconds}:bytes={contentBytes}",
+                    token);
+
+                return JsonSerializer.Serialize(new
+                {
+                    id,
+                    name,
+                    isError,
+                    text,
+                    contentBlocks = content.Length,
+                    imageBlocks = content.Count(block => block is ImageContentBlock)
+                }, JsonOptions);
+            }
+            catch (Exception ex)
+            {
+                Interlocked.Increment(ref failures);
+                await audit.WriteAsync("codemode.tool", name, $"failed:{ex.GetType().Name}", CancellationToken.None);
+                throw;
+            }
+            finally
+            {
+                callStopwatch.Stop();
+                concurrency.Release();
+            }
+        }
+
+        string InvokeTool(string name, string argumentsJson)
+            => InvokeToolAsync(name, argumentsJson, ct).GetAwaiter().GetResult();
+
+        string InvokeParallel(string operationsJson)
+        {
+            using var operationsDocument = JsonDocument.Parse(operationsJson);
+            if (operationsDocument.RootElement.ValueKind != JsonValueKind.Array)
+                throw new ArgumentException("Parallel operations must be a JSON array.", nameof(operationsJson));
+
+            var operations = operationsDocument.RootElement.EnumerateArray().ToArray();
+            if (operations.Length is < 1 or > MaxConcurrentToolCalls)
+                throw new ArgumentException($"A parallel batch must contain between 1 and {MaxConcurrentToolCalls} operations.", nameof(operationsJson));
+
+            // Validate the complete batch before starting any operation. A malformed later item
+            // must not leave earlier operations running after the JavaScript call has failed.
+            if (Volatile.Read(ref internalCalls) + operations.Length > MaxToolCalls)
+                throw new InvalidOperationException($"Code Mode exceeded the limit of {MaxToolCalls} internal tool calls.");
+
+            var pendingCalls = new List<PendingToolCall>(operations.Length);
+            foreach (var operation in operations)
+            {
+                if (operation.ValueKind != JsonValueKind.Object ||
+                    !operation.TryGetProperty("name", out var nameElement) ||
+                    nameElement.ValueKind != JsonValueKind.String)
+                    throw new ArgumentException("Each parallel operation requires a string name.", nameof(operationsJson));
+
+                var name = nameElement.GetString()!;
+                if (!tools.ContainsKey(name))
+                    throw new InvalidOperationException($"Tool '{name}' is not available in Code Mode.");
+
+                var argumentsJson = operation.TryGetProperty("arguments", out var argumentElement)
+                    ? argumentElement.GetRawText()
+                    : "{}";
+                if (Encoding.UTF8.GetByteCount(argumentsJson) > MaxArgumentsBytes)
+                    throw new InvalidOperationException($"Arguments for '{name}' exceed the {MaxArgumentsBytes} byte limit.");
+
+                using var argumentDocument = JsonDocument.Parse(argumentsJson);
+                if (argumentDocument.RootElement.ValueKind != JsonValueKind.Object)
+                    throw new ArgumentException("Tool arguments must be a JSON object.", nameof(operationsJson));
+
+                pendingCalls.Add(new PendingToolCall(name, argumentsJson));
+            }
+
+            var pending = pendingCalls
+                .Select(operation => InvokeToolAsync(operation.Name, operation.ArgumentsJson, ct))
+                .ToArray();
+            var results = Task.WhenAll(pending).GetAwaiter().GetResult();
+            return "[" + string.Join(",", results) + "]";
+        }
+
+        void IncludeResult(string callId)
+        {
+            lock (contentLock)
+            {
+                if (!calls.TryGetValue(callId, out var record))
+                    throw new InvalidOperationException($"Tool result '{callId}' does not exist or has not completed.");
+                if (!selectedIds.Add(callId)) return;
+                selectedContent.AddRange(record.Content);
+            }
+        }
+
+        try
+        {
+            var resultJson = await _runtime.ExecuteAsync(source, catalogJson, InvokeTool, InvokeParallel, IncludeResult, ct);
+            using var resultDocument = JsonDocument.Parse(resultJson);
+            var result = resultDocument.RootElement.Clone();
+            stopwatch.Stop();
+
+            var imageCount = selectedContent.Count(block => block is ImageContentBlock);
+            var metrics = new
+            {
+                modelVisibleCalls = 1,
+                internalToolInvocations = internalCalls,
+                inputArgumentBytes = argumentBytes,
+                intermediateOutputBytes = intermediateBytes,
+                resultBytes = Encoding.UTF8.GetByteCount(resultJson),
+                wallClockMilliseconds = stopwatch.ElapsedMilliseconds,
+                toolFailures = failures,
+                selectedToolResults = selectedIds.Count,
+                selectedImageBlocks = imageCount
+            };
+
+            await audit.WriteAsync(
+                "codemode.execute",
+                "javascript",
+                $"ok:calls={internalCalls}:failures={failures}:intermediateBytes={intermediateBytes}:durationMs={stopwatch.ElapsedMilliseconds}",
+                CancellationToken.None);
+
+            var output = new List<ContentBlock>
+            {
+                new TextContentBlock
+                {
+                    Text = JsonSerializer.Serialize(new { status = "completed", result, metrics }, JsonOptions)
+                }
+            };
+            lock (contentLock) output.AddRange(selectedContent);
+            return output;
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            stopwatch.Stop();
+            await audit.WriteAsync(
+                "codemode.execute",
+                "javascript",
+                $"cancelled:calls={internalCalls}:durationMs={stopwatch.ElapsedMilliseconds}",
+                CancellationToken.None);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            stopwatch.Stop();
+            await audit.WriteAsync(
+                "codemode.execute",
+                "javascript",
+                $"failed:{ex.GetType().Name}:calls={internalCalls}:durationMs={stopwatch.ElapsedMilliseconds}",
+                CancellationToken.None);
+            throw;
+        }
+    }
+
+    private static Dictionary<string, RegisteredTool> CreateToolCatalog(IServiceProvider services)
+    {
+        var result = new Dictionary<string, RegisteredTool>(StringComparer.Ordinal);
+        foreach (var type in typeof(CodeModeExecutor).Assembly.GetTypes().OrderBy(type => type.FullName, StringComparer.Ordinal))
+        {
+            var methods = type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(method =>
+                {
+                    var attribute = method.GetCustomAttribute<McpServerToolAttribute>();
+                    return attribute?.Name is not null && AllowedTools.Contains(attribute.Name);
+                })
+                .ToArray();
+            if (methods.Length == 0) continue;
+
+            var instance = ActivatorUtilities.CreateInstance(services, type);
+            foreach (var method in methods)
+            {
+                var tool = McpServerTool.Create(method, instance, new McpServerToolCreateOptions
+                {
+                    Services = services
+                });
+                var name = tool.ProtocolTool.Name;
+                if (!result.TryAdd(name, new RegisteredTool(name, tool)))
+                    throw new InvalidOperationException($"Duplicate MCP tool name '{name}' found while building the Code Mode catalog.");
+            }
+        }
+
+        if (result.Count == 0)
+            throw new InvalidOperationException("No approved MCP tools were found for Code Mode.");
+        return result;
+    }
+
+    private static int GetContentBytes(IEnumerable<ContentBlock> content)
+    {
+        var total = 0;
+        foreach (var block in content)
+        {
+            var bytes = block is TextContentBlock text
+                ? Encoding.UTF8.GetByteCount(text.Text)
+                : JsonSerializer.SerializeToUtf8Bytes(block, block.GetType(), JsonOptions).Length;
+            total = checked(total + bytes);
+        }
+        return total;
+    }
+
+    private sealed record PendingToolCall(string Name, string ArgumentsJson);
+    private sealed record RegisteredTool(string Name, McpServerTool Tool);
+    private sealed record ToolCallRecord(string Id, string Name, bool IsError, string Text, IReadOnlyList<ContentBlock> Content, int Bytes);
+}

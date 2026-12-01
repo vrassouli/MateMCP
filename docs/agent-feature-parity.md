@@ -24,6 +24,7 @@ MateMCP ships one Agent application for macOS and Windows. Supported Agent capab
 | Start after install | Per-user LaunchAgent | User process | Delivery parity regression test |
 | Start on sign-in | Per-user LaunchAgent | Per-user startup shortcut | Delivery parity regression test |
 | Project-scoped native image content delivery (filesystem_read_image) | Shared Agent implementation | Shared Agent implementation | ProjectImageToolsTests plus macOS/Windows Agent build/package CI |
+| Native Code Mode (codemode_execute) | Shared Agent implementation (Jint; no OS-specific APIs) | Shared Agent implementation (Jint; no OS-specific APIs) | CodeModeScriptRuntimeTests and McpToolCatalogTests; macOS/Windows Agent build/package and installed MCP invocation smoke tests remain required |
 
 ## Interactive terminal design rule
 

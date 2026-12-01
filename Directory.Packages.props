@@ -7,6 +7,7 @@
     <PackageVersion Include="AngleSharp" Version="1.10.2" />
     <PackageVersion Include="Bluent.UI" Version="2.1.2" />
     <PackageVersion Include="CommunityToolkit.Maui" Version="15.0.1" />
+    <PackageVersion Include="Jint" Version="4.18.2" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.14" />
     <PackageVersion Include="Microsoft.AspNetCore.Components.WebView.Maui" Version="10.0.120" />
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.14" />

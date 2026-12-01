@@ -1,0 +1,137 @@
+# Native Code Mode
+
+Issue: [#369 — Prototype native Code Mode execution and benchmark against traditional MCP calling](https://github.com/vrassouli/MateMCP/issues/369)
+
+## Purpose
+
+The codemode_execute tool lets an AI client submit one bounded JavaScript program that composes an allow-listed set of existing MateMCP tools. The JavaScript can inspect tool schemas, make sequential or conditional calls, run a small parallel batch, and return one compact result. It is an additional MCP entry point; it does not replace the individual tools.
+
+The first version is deliberately read/inspect-oriented. It does not expose a general shell, file writes, project registration, credential access, or desktop input.
+
+## Request and invocation flow
+
+~~~mermaid
+flowchart TD
+    A[AI client: codemode_execute] --> B[Agent MCP endpoint]
+    B --> C[Bearer token and MCP rate limit]
+    C --> D[Agent activity lease]
+    D --> E[CodeModeTools]
+    E --> F[CodeModeExecutor]
+    F --> G[Tool catalog: SDK schemas]
+    F --> H[Jint execution with restricted host bridge]
+    H --> I[Allow-listed MCP tool]
+    I --> J[Original method argument binding]
+    J --> K[Project permissions / approval / audit in tool]
+    K --> L[Bounded tool result]
+    L --> H
+    H --> M[Final JSON + optional selected content]
+~~~
+
+The top-level codemode_execute request uses the normal Agent MCP endpoint and therefore enters the existing bearer-token middleware, MCP rate limiter, and AgentActivityGate request lease.
+
+For each internal invocation, Code Mode creates the same SDK McpServerTool representation from the original annotated tool method and calls McpServerTool.InvokeAsync with:
+- the active McpServer instance and current authenticated ClaimsPrincipal;
+- the same request-scoped service provider used by the Code Mode execution;
+- the original tool's MCP argument binder and protocol schema.
+
+The original method is executed. Project-root/read checks, browser/visual approvals, and existing tool audit calls remain inside those methods; Code Mode does not substitute its own project authorization or approval decision.
+
+### SDK filters
+
+The Agent registers its annotated tools with WithToolsFromAssembly() and does not add a separate call-tool filter. In the installed MCP SDK version, CallToolFilters are fallback handlers for tool names that are not found in the registered McpServerTool collection; they do not wrap these registered method tools. McpServerTool.InvokeAsync is the SDK argument-binding and method-invocation primitive used here. Code Mode builds a per-execution SDK tool wrapper from the same annotated method and invokes it with the current McpServer, authenticated principal, and scoped services; it does not reuse the same registered tool instance.
+
+The security checks that matter for this first version remain in the original methods and their injected services: project read permissions, browser/visual approvals, and tool-owned audit behavior. The outer Code Mode request also passes through the normal Agent endpoint middleware. If new cross-cutting invocation policy is added later, put it in a reusable service and invoke it from both the registered-tool path and Code Mode; do not make authorization depend only on transport-level hooks.
+## JavaScript API
+
+The program is a JavaScript function body. It must finish with return of a JSON-compatible value.
+
+~~~javascript
+const toolsInScope = tools.list();
+
+const projects = tools.call("project_list", {});
+const readableFiles = tools.call("filesystem_list", {
+  project: "Bluent",
+  path: "."
+});
+
+const [viewportPresets, browserState] = tools.parallel([
+  { name: "visual_viewports", arguments: {} },
+  { name: "browser_snapshot", arguments: { maxElements: 200 } }
+]);
+
+return {
+  availableTools: toolsInScope.map(tool => tool.name),
+  projects: projects.text,
+  rootEntries: readableFiles.text,
+  viewportPresets: viewportPresets.text,
+  browser: browserState.text
+};
+~~~
+
+- tools.list() returns the allow-listed names, original descriptions, and JSON input schemas.
+- tools.call(name, arguments) invokes one tool and returns { id, name, isError, text, contentBlocks, imageBlocks }.
+- tools.parallel([{ name, arguments }]) starts a batch of one to four calls concurrently and returns the results in input order.
+- tools.include(callId) includes that completed call's original content blocks (including an image, when present) in the final MCP response. Intermediate content is not echoed by default.
+
+The JavaScript boundary is intentionally synchronous in v1: tools.call waits for the underlying asynchronous .NET tool operation before returning to JavaScript. Use tools.parallel for bounded concurrency rather than JavaScript await/Promise.all. This keeps the runtime behavior explicit and avoids promising top-level-await semantics that the selected Jint configuration does not provide.
+
+## Allow-list
+
+Only these existing tools are visible to Code Mode:
+
+| Area | Tools |
+| --- | --- |
+| Project discovery | project_list, project_get, project_resolve, filesystem_projects |
+| Project inspection | filesystem_list, filesystem_stat, filesystem_read |
+| Browser navigation and inspection | browser_open, browser_snapshot, browser_screenshot, browser_set_viewport, browser_reload, browser_back, browser_forward, browser_diagnostics, browser_wait_for |
+| Visual QA | visual_viewports, visual_capture, visual_compare |
+
+The following capability groups are intentionally excluded: shell_exec and interactive shell sessions, filesystem_write, project registration/update/removal, memory mutation, secret management/injection, browser click/fill, and native desktop keyboard/mouse input.
+
+Browser and visual operations continue to run their original method-level approval and availability checks wherever those checks apply. The JavaScript API does not provide a direct network client; browser navigation is an explicit, individually approved MateMCP capability.
+
+For the initial Bluent A/B benchmark, start the development server outside Code Mode if one is needed, then run both paths against the same already-running URL. This keeps the measured workflow read/inspect-only and avoids granting generated JavaScript arbitrary shell execution.
+
+## Limits
+
+| Resource | Limit |
+| --- | ---: |
+| Concurrent Code Mode executions per Agent | 2 |
+| Total execution wall clock | 90 seconds |
+| JavaScript engine execution interval | 12 seconds |
+| JavaScript statements | 50,000 |
+| Jint engine memory | 32 MiB |
+| Source size | 64 KiB |
+| Internal tool invocations | 32 |
+| Parallel batch size / active tool calls | 4 |
+| One tool's intermediate result | 2 MiB |
+| Total intermediate tool results | 6 MiB |
+| Final JSON result | 256 KiB |
+| One tool's arguments | 64 KiB |
+
+Each Code Mode request gets a fresh Jint engine. CLR interop is disabled; reflection and GetType access are disabled; dynamic string compilation is disabled; and JavaScript receives only four explicit bridge functions. JavaScript does not receive a host filesystem, process, environment, or direct network API.
+
+Limits are enforced by both the JavaScript runtime and the host-side invocation layer. Tool arguments and tool results are validated and measured before being returned to JavaScript.
+
+## Audit and metrics
+
+Code Mode emits codemode.execute and codemode.tool audit events containing tool names, outcome categories, durations, and byte counts. The Code Mode audit layer does not persist the JavaScript source, tool arguments, file contents, or tool response bodies. Existing tool methods continue to write their own audit records.
+
+The final result includes:
+- model-visible execution calls (one);
+- internal tool invocation count;
+- aggregate argument bytes and intermediate output bytes;
+- final result bytes and wall-clock duration;
+- tool failures and selected content/image counts.
+
+Provider-reported token counts are not available from the Agent execution path. Token counts must therefore be collected from the AI provider when available; otherwise the benchmark must label tokenizer counts as estimates. Byte counts are measured locally and must not be presented as token counts.
+
+## Security boundary and limitations
+
+Jint runs in the Agent process. It is a constrained JavaScript interpreter, not an operating-system process boundary and must not be described as a complete sandbox for hostile code. The host bridge is deliberately narrow, but an in-process interpreter cannot provide the same isolation guarantee as a separately restricted process.
+
+Before treating arbitrary hostile programs as an acceptable production threat model, move execution into an isolated worker/process with OS-enforced filesystem, network, process, memory, CPU, and identity restrictions. Keep the same tool bridge and per-tool authorization checks across that boundary. Never solve this by exposing unrestricted CLR interop or shell execution to the interpreter.
+
+## Benchmark status
+
+Phase 1 delivers the executor, bounded API, allow-list, and runtime tests. The Bluent Traditional-MCP versus Code Mode responsive QA A/B run is a separate Phase 2 deliverable and must use equivalent project/browser state, viewports, output caps, and evidence collection. No token-savings percentage is claimed before that measurement.
