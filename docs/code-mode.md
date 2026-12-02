@@ -96,7 +96,7 @@ The following capability groups are intentionally excluded: shell_exec and inter
 
 Browser and visual operations continue to run their original method-level approval and availability checks wherever those checks apply. The JavaScript API does not provide a direct network client; browser navigation is an explicit, individually approved MateMCP capability.
 
-For the initial Bluent A/B benchmark, start the development server outside Code Mode if one is needed, then run both paths against the same already-running URL. This keeps the measured workflow read/inspect-only and avoids granting generated JavaScript arbitrary shell execution.
+For Browser observation benchmarks, start the static fixture or development server outside Code Mode, then run both paths against the same already-running URL and browser session. This keeps the measured workflow read/inspect-only and avoids granting generated JavaScript arbitrary shell execution.
 
 ## Limits
 
@@ -127,8 +127,10 @@ The final result includes:
 - model-visible execution calls (one);
 - internal tool invocation count;
 - aggregate argument bytes and intermediate output bytes;
-- final result bytes and wall-clock duration;
+- resultJsonBytes (the UTF-8 JSON envelope), selectedContentBytes (selected text/image content), their sum as resultBytes, and wall-clock duration;
 - tool failures and selected content/image counts.
+
+resultBytes includes both the JSON envelope and content explicitly selected through tools.include(). For images and other non-text content blocks, selected content bytes are measured from the serialized content-block representation. This is a local payload-size metric, not a provider-token metric.
 
 Provider-reported token counts are not available from the Agent execution path. Token counts must therefore be collected from the AI provider when available; otherwise the benchmark must label tokenizer counts as estimates. Byte counts are measured locally and must not be presented as token counts.
 
@@ -140,4 +142,4 @@ Before treating arbitrary hostile programs as an acceptable production threat mo
 
 ## Benchmark status
 
-Phase 1 delivers the executor, bounded API, allow-list, and runtime tests. The Bluent Traditional-MCP versus Code Mode responsive QA A/B run is a separate Phase 2 deliverable and must use equivalent project/browser state, viewports, output caps, and evidence collection. No token-savings percentage is claimed before that measurement.
+The reproducible connector-path A/B suite for W1 (aggregation), W2 (conditional/parallel), and W3 (static Browser observation) has 20 measured pairs per workload. On the recorded Mac setup, Code Mode was faster in all 60 retained pairs and preserved the requested facts/evidence. See docs/code-mode-benchmark.md for fixture identity, sample arrays, medians, p95 values, and measurement boundaries. These results exclude model inference and provider token/cost accounting; no token- or cost-saving claim is made. The PR remains Draft while security hardening, platform/connector validation, and provider-level accounting are completed.

@@ -87,31 +87,33 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
             if (!tools.TryGetValue(name, out var registered))
                 throw new InvalidOperationException($"Tool '{name}' is not available in Code Mode.");
 
-            var callNumber = Interlocked.Increment(ref internalCalls);
-            if (callNumber > MaxToolCalls)
-                throw new InvalidOperationException($"Code Mode exceeded the limit of {MaxToolCalls} internal tool calls.");
-
-            var argumentSize = Encoding.UTF8.GetByteCount(argumentsJson);
-            if (argumentSize > MaxArgumentsBytes)
-                throw new InvalidOperationException($"Arguments for '{name}' exceed the {MaxArgumentsBytes} byte limit.");
-            Interlocked.Add(ref argumentBytes, argumentSize);
-
-            using var argumentDocument = JsonDocument.Parse(argumentsJson);
-            if (argumentDocument.RootElement.ValueKind != JsonValueKind.Object)
-                throw new ArgumentException("Tool arguments must be a JSON object.", nameof(argumentsJson));
-
-            var argumentMap = argumentDocument.RootElement.EnumerateObject()
-                .ToDictionary(property => property.Name, property => property.Value.Clone(), StringComparer.Ordinal);
-            var parameters = new CallToolRequestParams
-            {
-                Name = name,
-                Arguments = argumentMap
-            };
-
-            await concurrency.WaitAsync(token);
+            var callNumber = 0;
             var callStopwatch = Stopwatch.StartNew();
+            var concurrencyAcquired = false;
             try
             {
+                callNumber = ReserveToolCall(ref internalCalls);
+
+                var argumentSize = Encoding.UTF8.GetByteCount(argumentsJson);
+                if (argumentSize > MaxArgumentsBytes)
+                    throw new CodeModeLimitExceededException($"Arguments for '{name}' exceed the {MaxArgumentsBytes} byte limit.");
+                Interlocked.Add(ref argumentBytes, argumentSize);
+
+                using var argumentDocument = JsonDocument.Parse(argumentsJson);
+                if (argumentDocument.RootElement.ValueKind != JsonValueKind.Object)
+                    throw new ArgumentException("Tool arguments must be a JSON object.", nameof(argumentsJson));
+
+                var argumentMap = argumentDocument.RootElement.EnumerateObject()
+                    .ToDictionary(property => property.Name, property => property.Value.Clone(), StringComparer.Ordinal);
+                var parameters = new CallToolRequestParams
+                {
+                    Name = name,
+                    Arguments = argumentMap
+                };
+
+                await concurrency.WaitAsync(token);
+                concurrencyAcquired = true;
+
                 var rpcRequest = new JsonRpcRequest
                 {
                     Method = "tools/call",
@@ -133,11 +135,9 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
                 contentBytes = checked(contentBytes + (structuredJson is null ? 0 : Encoding.UTF8.GetByteCount(structuredJson)));
 
                 if (contentBytes > MaxSingleToolResultBytes)
-                    throw new InvalidOperationException($"Tool '{name}' returned more than the {MaxSingleToolResultBytes} byte result limit.");
+                    throw new CodeModeLimitExceededException($"Tool '{name}' returned more than the {MaxSingleToolResultBytes} byte result limit.");
 
-                var totalBytes = Interlocked.Add(ref intermediateBytes, contentBytes);
-                if (totalBytes > MaxIntermediateBytes)
-                    throw new InvalidOperationException($"Code Mode exceeded the {MaxIntermediateBytes} byte intermediate-output limit.");
+                ReserveIntermediateBytes(ref intermediateBytes, contentBytes);
 
                 var text = string.Join("\n", content.OfType<TextContentBlock>().Select(block => block.Text));
                 if (structuredJson is not null)
@@ -171,6 +171,16 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
                 await audit.WriteAsync("codemode.tool", name, "cancelled", CancellationToken.None);
                 throw;
             }
+            catch (CodeModeLimitExceededException ex)
+            {
+                Interlocked.Increment(ref failures);
+                await audit.WriteAsync(
+                    "codemode.tool",
+                    name,
+                    $"limit:{ex.Message}:durationMs={callStopwatch.ElapsedMilliseconds}",
+                    CancellationToken.None);
+                throw;
+            }
             catch (Exception ex)
             {
                 Interlocked.Increment(ref failures);
@@ -182,11 +192,21 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
                 var content = new ContentBlock[] { new TextContentBlock { Text = errorText } };
                 var contentBytes = Encoding.UTF8.GetByteCount(errorText);
                 if (contentBytes > MaxSingleToolResultBytes)
-                    throw new InvalidOperationException($"Tool '{name}' error details exceed the {MaxSingleToolResultBytes} byte result limit.", ex);
+                    throw new CodeModeLimitExceededException($"Tool '{name}' error details exceed the {MaxSingleToolResultBytes} byte result limit.");
 
-                var totalBytes = Interlocked.Add(ref intermediateBytes, contentBytes);
-                if (totalBytes > MaxIntermediateBytes)
-                    throw new InvalidOperationException($"Code Mode exceeded the {MaxIntermediateBytes} byte intermediate-output limit.", ex);
+                try
+                {
+                    ReserveIntermediateBytes(ref intermediateBytes, contentBytes);
+                }
+                catch (CodeModeLimitExceededException limit)
+                {
+                    await audit.WriteAsync(
+                        "codemode.tool",
+                        name,
+                        $"limit:{limit.Message}:durationMs={callStopwatch.ElapsedMilliseconds}",
+                        CancellationToken.None);
+                    throw;
+                }
 
                 var id = $"call-{callNumber}";
                 lock (contentLock)
@@ -213,7 +233,7 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
             finally
             {
                 callStopwatch.Stop();
-                concurrency.Release();
+                if (concurrencyAcquired) concurrency.Release();
             }
         }
 
@@ -228,12 +248,12 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
 
             var operations = operationsDocument.RootElement.EnumerateArray().ToArray();
             if (operations.Length is < 1 or > MaxConcurrentToolCalls)
-                throw new ArgumentException($"A parallel batch must contain between 1 and {MaxConcurrentToolCalls} operations.", nameof(operationsJson));
+                throw new CodeModeLimitExceededException($"A parallel batch must contain between 1 and {MaxConcurrentToolCalls} operations.");
 
             // Validate the complete batch before starting any operation. A malformed later item
             // must not leave earlier operations running after the JavaScript call has failed.
             if (Volatile.Read(ref internalCalls) + operations.Length > MaxToolCalls)
-                throw new InvalidOperationException($"Code Mode exceeded the limit of {MaxToolCalls} internal tool calls.");
+                throw new CodeModeLimitExceededException($"Code Mode exceeded the limit of {MaxToolCalls} internal tool calls.");
 
             var pendingCalls = new List<PendingToolCall>(operations.Length);
             foreach (var operation in operations)
@@ -251,7 +271,7 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
                     ? argumentElement.GetRawText()
                     : "{}";
                 if (Encoding.UTF8.GetByteCount(argumentsJson) > MaxArgumentsBytes)
-                    throw new InvalidOperationException($"Arguments for '{name}' exceed the {MaxArgumentsBytes} byte limit.");
+                    throw new CodeModeLimitExceededException($"Arguments for '{name}' exceed the {MaxArgumentsBytes} byte limit.");
 
                 using var argumentDocument = JsonDocument.Parse(argumentsJson);
                 if (argumentDocument.RootElement.ValueKind != JsonValueKind.Object)
@@ -286,19 +306,22 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
             stopwatch.Stop();
 
             var imageCount = selectedContent.Count(block => block is ImageContentBlock);
+            var resultJsonBytes = Encoding.UTF8.GetByteCount(resultJson);
+            var selectedContentBytes = GetContentBytes(selectedContent);
             var metrics = new
             {
                 modelVisibleCalls = 1,
                 internalToolInvocations = internalCalls,
                 inputArgumentBytes = argumentBytes,
                 intermediateOutputBytes = intermediateBytes,
-                resultBytes = Encoding.UTF8.GetByteCount(resultJson),
+                resultBytes = checked(resultJsonBytes + selectedContentBytes),
+                resultJsonBytes,
+                selectedContentBytes,
                 wallClockMilliseconds = stopwatch.ElapsedMilliseconds,
                 toolFailures = failures,
                 selectedToolResults = selectedIds.Count,
                 selectedImageBlocks = imageCount
             };
-
             await audit.WriteAsync(
                 "codemode.execute",
                 "javascript",
@@ -380,6 +403,37 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
             total = checked(total + bytes);
         }
         return total;
+    }
+
+    private static int ReserveToolCall(ref int current)
+    {
+        while (true)
+        {
+            var observed = Volatile.Read(ref current);
+            if (observed >= MaxToolCalls)
+                throw new CodeModeLimitExceededException($"Code Mode exceeded the limit of {MaxToolCalls} internal tool calls.");
+
+            var requested = observed + 1;
+            if (Interlocked.CompareExchange(ref current, requested, observed) == observed)
+                return requested;
+        }
+    }
+    private static long ReserveIntermediateBytes(ref long current, int bytes)
+    {
+        while (true)
+        {
+            var observed = Volatile.Read(ref current);
+            var requested = checked(observed + bytes);
+            if (requested > MaxIntermediateBytes)
+                throw new CodeModeLimitExceededException($"Code Mode exceeded the {MaxIntermediateBytes} byte intermediate-output limit.");
+            if (Interlocked.CompareExchange(ref current, requested, observed) == observed)
+                return requested;
+        }
+    }
+
+    private sealed class CodeModeLimitExceededException : InvalidOperationException
+    {
+        public CodeModeLimitExceededException(string message) : base(message) { }
     }
 
     private sealed record PendingToolCall(string Name, string ArgumentsJson);
