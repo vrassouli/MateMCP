@@ -153,3 +153,8 @@ These controls reduce accidental and resource-exhaustion risks; they do not turn
 ## Benchmark status
 
 The reproducible connector-path A/B suite for W1 (aggregation), W2 (conditional/parallel), and W3 (static Browser observation) has 20 measured pairs per workload. On the recorded Mac setup, Code Mode was faster in all 60 retained pairs and preserved the requested facts/evidence. See docs/code-mode-benchmark.md for fixture identity, sample arrays, medians, p95 values, and measurement boundaries. These results exclude model inference and provider token/cost accounting; no token- or cost-saving claim is made. The PR remains Draft while security hardening, platform/connector validation, and provider-level accounting are completed.
+
+
+## OS-isolated worker status
+
+The selected process/IPC architecture and platform-specific security constraints are documented in [docs/code-mode-isolation.md](code-mode-isolation.md). This design is not yet implemented. Until the Windows AppContainer and macOS Seatbelt backends pass adversarial process-level tests, the current Jint runtime remains in-process and is not a sandbox for hostile code.
