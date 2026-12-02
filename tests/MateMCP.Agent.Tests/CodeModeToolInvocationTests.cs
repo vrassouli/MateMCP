@@ -95,7 +95,7 @@ public sealed class CodeModeToolInvocationTests : IDisposable
             Assert.Equal(2, document.RootElement.GetProperty("metrics").GetProperty("internalToolInvocations").GetInt32());
             var metrics = document.RootElement.GetProperty("metrics");
             Assert.True(metrics.GetProperty("selectedContentBytes").GetInt64() > 0);
-            Assert.Equal(metrics.GetProperty("resultJsonBytes").GetInt64() + metrics.GetProperty("selectedContentBytes").GetInt64(), metrics.GetProperty("resultBytes").GetInt64());
+            Assert.Equal(metrics.GetProperty("scriptResultBytes").GetInt64() + metrics.GetProperty("selectedContentBytes").GetInt64(), metrics.GetProperty("resultBytes").GetInt64());
         }
 
         var auditEntries = await audit.ReadAsync(100);

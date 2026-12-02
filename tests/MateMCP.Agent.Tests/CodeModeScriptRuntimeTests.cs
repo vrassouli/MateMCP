@@ -28,6 +28,10 @@ public sealed class CodeModeScriptRuntimeTests
                 data: projectResult.text,
                 hasProcess: typeof process !== "undefined",
                 hasFetch: typeof fetch !== "undefined",
+                hasSharedArrayBuffer: typeof SharedArrayBuffer !== "undefined",
+                hasAtomics: typeof Atomics !== "undefined",
+                sharedArrayBufferConfigurable: Object.getOwnPropertyDescriptor(globalThis, "SharedArrayBuffer").configurable,
+                atomicsWritable: Object.getOwnPropertyDescriptor(globalThis, "Atomics").writable,
                 bridgeVisible: typeof globalThis.__mate_call !== "undefined"
             };
             """,
@@ -49,6 +53,10 @@ public sealed class CodeModeScriptRuntimeTests
         Assert.Equal("project-list-result", root.GetProperty("data").GetString());
         Assert.False(root.GetProperty("hasProcess").GetBoolean());
         Assert.False(root.GetProperty("hasFetch").GetBoolean());
+        Assert.False(root.GetProperty("hasSharedArrayBuffer").GetBoolean());
+        Assert.False(root.GetProperty("hasAtomics").GetBoolean());
+        Assert.False(root.GetProperty("sharedArrayBufferConfigurable").GetBoolean());
+        Assert.False(root.GetProperty("atomicsWritable").GetBoolean());
         Assert.False(root.GetProperty("bridgeVisible").GetBoolean());
     }
 
@@ -146,6 +154,13 @@ public sealed class CodeModeScriptRuntimeTests
             _ => "[]",
             _ => { },
             CancellationToken.None));
+        await Assert.ThrowsAnyAsync<Exception>(() => runtime.ExecuteAsync(
+            "return eval('1 + 1');",
+            Catalog,
+            (_, _) => "{}",
+            _ => "[]",
+            _ => { },
+            CancellationToken.None));
     }
 
     [Fact]
@@ -198,6 +213,57 @@ public sealed class CodeModeScriptRuntimeTests
             CancellationToken.None));
     }
 
+    [Fact]
+    public async Task Stops_deep_recursion_without_terminating_the_host_process()
+    {
+        var runtime = new CodeModeScriptRuntime(TimeSpan.FromSeconds(2));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => runtime.ExecuteAsync(
+            "function recurse() { return recurse(); } return recurse();",
+            Catalog,
+            (_, _) => "{}",
+            _ => "[]",
+            _ => { },
+            CancellationToken.None));
+
+        var result = await runtime.ExecuteAsync(
+            "return 42;",
+            Catalog,
+            (_, _) => "{}",
+            _ => "[]",
+            _ => { },
+            CancellationToken.None);
+
+        Assert.Equal(42, JsonDocument.Parse(result).RootElement.GetInt32());
+    }
+
+    [Fact]
+    public async Task Enforces_array_size_limit()
+    {
+        var runtime = new CodeModeScriptRuntime(TimeSpan.FromSeconds(2));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => runtime.ExecuteAsync(
+            "return new Array(10001).length;",
+            Catalog,
+            (_, _) => "{}",
+            _ => "[]",
+            _ => { },
+            CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Enforces_regular_expression_timeout()
+    {
+        var runtime = new CodeModeScriptRuntime(TimeSpan.FromSeconds(3));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => runtime.ExecuteAsync(
+            "const input = 'a'.repeat(50000) + '!'; return /(a+)+$/.test(input);",
+            Catalog,
+            (_, _) => "{}",
+            _ => "[]",
+            _ => { },
+            CancellationToken.None));
+    }
     private static void UpdateMaximum(ref int maximum, int candidate)
     {
         while (true)

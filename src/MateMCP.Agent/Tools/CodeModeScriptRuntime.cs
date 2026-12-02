@@ -48,7 +48,29 @@ public sealed class CodeModeScriptRuntime(TimeSpan? engineTimeout = null, int ma
                     options.MaxStatements(maxStatements);
                     options.LimitMemory(32 * 1024 * 1024);
                     options.TimeoutInterval(_engineTimeout);
+
+                    // Jint 4.x leaves the native-stack guard disabled by default.
+                    // Code Mode executes generated scripts, so enable the guard as
+                    // defense in depth and impose a deterministic recursion ceiling.
+                    options.Constraints.StackOverflowGuard = true;
+                    options.Constraints.MaxRecursionDepth = 64;
+                    options.Constraints.MaxArraySize = 10_000;
+                    options.Constraints.RegexTimeout = TimeSpan.FromSeconds(1);
+                    options.Constraints.PromiseTimeout = TimeSpan.FromSeconds(1);
+                    options.Constraints.MaxAtomicsPauseIterations = 100;
                 });
+
+                // Code Mode has no shared-memory or worker use case. Removing these
+                // globals prevents a script from blocking the Agent thread in
+                // Atomics.wait() on a SharedArrayBuffer that nobody can notify.
+                engine.Execute("""
+                    Object.defineProperty(globalThis, "SharedArrayBuffer", {
+                        value: undefined, writable: false, configurable: false
+                    });
+                    Object.defineProperty(globalThis, "Atomics", {
+                        value: undefined, writable: false, configurable: false
+                    });
+                    """);
 
                 engine.SetValue("__mate_list", new Func<string>(() => catalogJson));
                 engine.SetValue("__mate_call", new Func<string, string, string>(invokeTool));

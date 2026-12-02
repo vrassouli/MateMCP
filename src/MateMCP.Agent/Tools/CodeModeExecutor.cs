@@ -306,7 +306,7 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
             stopwatch.Stop();
 
             var imageCount = selectedContent.Count(block => block is ImageContentBlock);
-            var resultJsonBytes = Encoding.UTF8.GetByteCount(resultJson);
+            var scriptResultBytes = Encoding.UTF8.GetByteCount(resultJson);
             var selectedContentBytes = GetContentBytes(selectedContent);
             var metrics = new
             {
@@ -314,8 +314,8 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
                 internalToolInvocations = internalCalls,
                 inputArgumentBytes = argumentBytes,
                 intermediateOutputBytes = intermediateBytes,
-                resultBytes = checked(resultJsonBytes + selectedContentBytes),
-                resultJsonBytes,
+                resultBytes = checked(scriptResultBytes + selectedContentBytes),
+                scriptResultBytes,
                 selectedContentBytes,
                 wallClockMilliseconds = stopwatch.ElapsedMilliseconds,
                 toolFailures = failures,

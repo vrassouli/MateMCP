@@ -193,7 +193,7 @@ Raw external elapsed-time observations (milliseconds), in paired-trial order:
 - Viewports: desktop 1440×900, tablet 768×1024, mobile 390×844.
 - Each path captured a DOM snapshot, screenshot, and browser diagnostics for all three viewports. Each Code Mode run invoked 13 internal tools and explicitly included the three screenshot results.
 - All 20 paired observations matched on title, viewport dimensions, 42 DOM elements, 39 visible elements, non-truncated snapshots, no detected horizontal overflow, and zero browser diagnostic entries. Code Mode tool failures: 0.
-- Traditional screenshot bytes per run: 216,500 total (desktop 83,908; tablet 82,118; mobile 50,474). These payload sizes are supplementary measurements, not tokens.
+- Traditional screenshot bytes per run: 216,500 total (desktop 83,908; tablet 82,118; mobile 50,474). These payload sizes are supplementary measurements, not tokens. The resultBytes metric is logical payload size and excludes the outer status/metrics wrapper and MCP transport framing.
 - Code Mode internal executor/Jint wall-clock median: 180.5 ms; p95: 216 ms. Code Mode outer connector median/p95 are shown in the summary table above.
 
 ### Interpretation and remaining measurement gaps
@@ -208,3 +208,7 @@ This experiment still does **not** measure:
 - p50/p95 over multiple machines, networks, Agent versions, or providers.
 
 The results support continued engineering validation, not a claim of universal performance or cost superiority. Keep PR #370 Draft until the remaining security, platform, connector, and provider-accounting gates are resolved.
+
+### Runtime hardening added after the initial benchmark
+
+The Jint 4.18.2 runtime now enables the native StackOverflowGuard, caps recursion at 64 frames, caps arrays at 10,000 entries, and limits regular-expression and Promise timeouts to one second. SharedArrayBuffer and Atomics are removed as non-writable/non-configurable globals because Code Mode does not need shared memory and Atomics.wait() can otherwise block an Agent execution thread. Regression tests cover deep recursion recovery, array limits, regex timeouts, and the unavailable shared-memory globals. These limits are security controls, not evidence of process isolation: Jint still executes in-process, so an OS-isolated worker remains a prerequisite before accepting hostile generated code as a production threat.

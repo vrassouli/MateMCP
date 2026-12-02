@@ -107,6 +107,11 @@ For Browser observation benchmarks, start the static fixture or development serv
 | JavaScript engine execution interval | 12 seconds |
 | JavaScript statements | 50,000 |
 | Jint engine memory | 32 MiB |
+| Jint recursion depth | 64 frames, plus native StackOverflowGuard |
+| JavaScript array length | 10,000 |
+| Regular-expression timeout | 1 second |
+| Promise timeout | 1 second |
+| Atomics.pause iterations | 100 (Atomics itself is unavailable to scripts) |
 | Source size | 64 KiB |
 | Internal tool invocations | 32 |
 | Parallel batch size / active tool calls | 4 |
@@ -127,10 +132,10 @@ The final result includes:
 - model-visible execution calls (one);
 - internal tool invocation count;
 - aggregate argument bytes and intermediate output bytes;
-- resultJsonBytes (the UTF-8 JSON envelope), selectedContentBytes (selected text/image content), their sum as resultBytes, and wall-clock duration;
+- scriptResultBytes (UTF-8 bytes of the JavaScript return value, excluding the status/metrics wrapper), selectedContentBytes (selected text/image content), their sum as resultBytes, and wall-clock duration;
 - tool failures and selected content/image counts.
 
-resultBytes includes both the JSON envelope and content explicitly selected through tools.include(). For images and other non-text content blocks, selected content bytes are measured from the serialized content-block representation. This is a local payload-size metric, not a provider-token metric.
+resultBytes is the logical result payload size: the JavaScript return value plus content explicitly selected through tools.include(). It excludes the outer status/metrics JSON wrapper and MCP transport framing. For images and other non-text content blocks, selected content bytes are measured from the serialized content-block representation. It is neither full wire size nor a provider-token metric.
 
 Provider-reported token counts are not available from the Agent execution path. Token counts must therefore be collected from the AI provider when available; otherwise the benchmark must label tokenizer counts as estimates. Byte counts are measured locally and must not be presented as token counts.
 
@@ -138,7 +143,11 @@ Provider-reported token counts are not available from the Agent execution path. 
 
 Jint runs in the Agent process. It is a constrained JavaScript interpreter, not an operating-system process boundary and must not be described as a complete sandbox for hostile code. The host bridge is deliberately narrow, but an in-process interpreter cannot provide the same isolation guarantee as a separately restricted process.
 
-Before treating arbitrary hostile programs as an acceptable production threat model, move execution into an isolated worker/process with OS-enforced filesystem, network, process, memory, CPU, and identity restrictions. Keep the same tool bridge and per-tool authorization checks across that boundary. Never solve this by exposing unrestricted CLR interop or shell execution to the interpreter.
+The Jint 4.18.2 engine is configured with CLR interop disabled, reflection and GetType access disabled, string compilation disabled, a 32 MiB memory limit, a 50,000-statement limit, a 12-second engine timeout, a native StackOverflowGuard, and a 64-frame recursion ceiling. Array length is capped at 10,000; regular-expression and Promise timeouts are 1 second. The StackOverflowGuard is important because Jint 4.x leaves it disabled by default: without it, certain unbounded recursion paths can exhaust the native .NET stack and terminate the Agent process instead of producing a catchable JavaScript error.
+
+SharedArrayBuffer and Atomics are replaced with non-writable, non-configurable undefined globals before the generated program runs. Code Mode has no shared-memory or worker requirement, and removing these globals prevents a script from using Atomics.wait() to block the Agent execution thread indefinitely. Atomics.pause is also capped defensively.
+
+These controls reduce accidental and resource-exhaustion risks; they do not turn Jint into an OS sandbox. Before treating arbitrary hostile programs or mutually untrusted tenants as an acceptable production threat model, move execution into an isolated worker/process with OS-enforced filesystem, network, process, memory, CPU, and identity restrictions. Keep the same tool bridge and per-tool authorization checks across that boundary. Never solve this by exposing unrestricted CLR interop or shell execution to the interpreter.
 
 ## Benchmark status
 
