@@ -200,6 +200,37 @@ public sealed class CodeModeScriptRuntimeTests
     }
 
     [Fact]
+    public async Task Observes_cancellation_during_synchronous_javascript_execution()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var runtime = new CodeModeScriptRuntime(TimeSpan.FromSeconds(10));
+
+        var execution = runtime.ExecuteAsync(
+            "tools.call('project_list', {}); while (true) { }",
+            Catalog,
+            (_, _) =>
+            {
+                cancellation.Cancel();
+                return "{}";
+            },
+            _ => "[]",
+            _ => { },
+            cancellation.Token);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => execution);
+
+        var result = await runtime.ExecuteAsync(
+            "return 7;",
+            Catalog,
+            (_, _) => "{}",
+            _ => "[]",
+            _ => { },
+            CancellationToken.None);
+
+        Assert.Equal(7, JsonDocument.Parse(result).RootElement.GetInt32());
+    }
+
+    [Fact]
     public async Task Enforces_synchronous_execution_timeout()
     {
         var runtime = new CodeModeScriptRuntime(TimeSpan.FromMilliseconds(250), maxStatements: 1_000_000);

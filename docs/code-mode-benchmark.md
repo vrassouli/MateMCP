@@ -212,3 +212,5 @@ The results support continued engineering validation, not a claim of universal p
 ### Runtime hardening added after the initial benchmark
 
 The Jint 4.18.2 runtime now enables the native StackOverflowGuard, caps recursion at 64 frames, caps arrays at 10,000 entries, and limits regular-expression and Promise timeouts to one second. SharedArrayBuffer and Atomics are removed as non-writable/non-configurable globals because Code Mode does not need shared memory and Atomics.wait() can otherwise block an Agent execution thread. Regression tests cover deep recursion recovery, array limits, regex timeouts, and the unavailable shared-memory globals. These limits are security controls, not evidence of process isolation: Jint still executes in-process, so an OS-isolated worker remains a prerequisite before accepting hostile generated code as a production threat.
+
+Request cancellation is wired into Jint constraint checks and translated to the standard .NET OperationCanceledException contract at the runtime boundary.

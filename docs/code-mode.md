@@ -105,6 +105,7 @@ For Browser observation benchmarks, start the static fixture or development serv
 | Concurrent Code Mode executions per Agent | 2 |
 | Total execution wall clock | 90 seconds |
 | JavaScript engine execution interval | 12 seconds |
+| Request cancellation | Linked to Jint cancellation constraint; observed at amortized statement checkpoints |
 | JavaScript statements | 50,000 |
 | Jint engine memory | 32 MiB |
 | Jint recursion depth | 64 frames, plus native StackOverflowGuard |

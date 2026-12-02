@@ -48,6 +48,7 @@ public sealed class CodeModeScriptRuntime(TimeSpan? engineTimeout = null, int ma
                     options.MaxStatements(maxStatements);
                     options.LimitMemory(32 * 1024 * 1024);
                     options.TimeoutInterval(_engineTimeout);
+                    options.CancellationToken(cancellationToken);
 
                     // Jint 4.x leaves the native-stack guard disabled by default.
                     // Code Mode executes generated scripts, so enable the guard as
@@ -105,6 +106,10 @@ public sealed class CodeModeScriptRuntime(TimeSpan? engineTimeout = null, int ma
                     if (Encoding.UTF8.GetByteCount(json) > MaxResultBytes)
                         throw new InvalidOperationException($"Code Mode result exceeds the {MaxResultBytes} byte limit.");
                     return json;
+                }
+                catch (Jint.Runtime.ExecutionCanceledException ex) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException("Code Mode JavaScript execution was cancelled.", ex, cancellationToken);
                 }
                 catch (JavaScriptException ex)
                 {
