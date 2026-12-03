@@ -6,6 +6,13 @@ using Microsoft.Win32.SafeHandles;
 
 namespace MateMCP.Agent.Tools;
 
+public sealed record CodeModeWorkerJobLimits(
+    uint ActiveProcessLimit,
+    ulong ProcessMemoryLimitBytes,
+    ulong JobMemoryLimitBytes,
+    uint CpuRatePercent,
+    bool CpuHardCapEnabled);
+
 /// <summary>
 /// Starts one worker in a fresh AppContainer with no declared capabilities.
 /// The profile and its local storage are removed when the session is disposed.
@@ -69,6 +76,37 @@ public sealed class WindowsAppContainerWorkerSession : ICodeModeWorkerSession
     public Stream WorkerToHost => _workerToHost;
     public bool IsAppContainerProcess => ReadIsAppContainer(_process);
     public int CapabilityCount => ReadCapabilityCount(_process);
+    public CodeModeWorkerJobLimits ReadJobLimits()
+    {
+        var extended = new JobObjectExtendedLimitInformation();
+        if (!Native.QueryInformationJobObject(
+                _job,
+                JobExtendedLimits,
+                ref extended,
+                (uint)Marshal.SizeOf<JobObjectExtendedLimitInformation>(),
+                out _))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        var cpu = new JobObjectCpuRateControlInformation();
+        if (!Native.QueryInformationJobObject(
+                _job,
+                JobCpuRateControl,
+                ref cpu,
+                (uint)Marshal.SizeOf<JobObjectCpuRateControlInformation>(),
+                out _))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        return new CodeModeWorkerJobLimits(
+            extended.BasicLimitInformation.ActiveProcessLimit,
+            extended.ProcessMemoryLimit.ToUInt64(),
+            extended.JobMemoryLimit.ToUInt64(),
+            cpu.CpuRate / 100,
+            (cpu.ControlFlags & CpuRateHardCap) != 0);
+    }
 
     public static WindowsAppContainerWorkerSession Start(string workerAssemblyPath)
         => Start(workerAssemblyPath, ["--codemode-worker"]);
@@ -881,6 +919,21 @@ public sealed class WindowsAppContainerWorkerSession : ICodeModeWorkerSession
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         internal static extern IntPtr CreateJobObject(IntPtr jobAttributes, string? name);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool QueryInformationJobObject(
+            SafeKernelHandle job,
+            uint informationClass,
+            ref JobObjectExtendedLimitInformation information,
+            uint informationLength,
+            out uint returnLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool QueryInformationJobObject(
+            SafeKernelHandle job,
+            uint informationClass,
+            ref JobObjectCpuRateControlInformation information,
+            uint informationLength,
+            out uint returnLength);
         [DllImport("kernel32.dll", SetLastError = true)]
         internal static extern bool SetInformationJobObject(
             SafeKernelHandle job,

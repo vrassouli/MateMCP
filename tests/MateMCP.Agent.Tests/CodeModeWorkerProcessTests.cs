@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Runtime.InteropServices;
 using MateMCP.Agent.Tools;
 
 namespace MateMCP.Agent.Tests;
@@ -312,6 +313,24 @@ public sealed class CodeModeWorkerProcessTests
             }
         }
     }
+
+    [Fact]
+    public async Task Windows_appcontainer_job_reports_single_process_512_mib_memory_and_50_percent_hard_cpu_cap()
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(6, 2))
+            return;
+
+        var agentAssembly = typeof(CodeModeScriptRuntime).Assembly.Location;
+        await using var session = WindowsAppContainerWorkerSession.Start(agentAssembly);
+        var limits = session.ReadJobLimits();
+
+        Assert.Equal(1u, limits.ActiveProcessLimit);
+        Assert.Equal(512UL * 1024 * 1024, limits.ProcessMemoryLimitBytes);
+        Assert.Equal(512UL * 1024 * 1024, limits.JobMemoryLimitBytes);
+        Assert.Equal(50u, limits.CpuRatePercent);
+        Assert.True(limits.CpuHardCapEnabled);
+    }
+
     [Fact]
     public async Task Windows_appcontainer_denies_profile_files_network_child_process_and_parent_environment()
     {
@@ -336,9 +355,18 @@ public sealed class CodeModeWorkerProcessTests
         var profileRoot = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var profileMarkerPath = Path.Combine(profileRoot, $"matemcp-appcontainer-profile-{Guid.NewGuid():N}.txt");
         var projectMarkerPath = Path.Combine(repositoryRoot, $"matemcp-appcontainer-project-{Guid.NewGuid():N}.txt");
+        var inheritedHandleProbePath = Path.Combine(profileRoot, $"matemcp-appcontainer-handle-{Guid.NewGuid():N}.bin");
         await File.WriteAllTextAsync(markerPath, Guid.NewGuid().ToString("N"));
         await File.WriteAllTextAsync(profileMarkerPath, Guid.NewGuid().ToString("N"));
         await File.WriteAllTextAsync(projectMarkerPath, Guid.NewGuid().ToString("N"));
+        using var inheritedHandleFile = new FileStream(
+            inheritedHandleProbePath,
+            FileMode.CreateNew,
+            FileAccess.ReadWrite,
+            FileShare.None);
+        var inheritedHandle = inheritedHandleFile.SafeFileHandle.DangerousGetHandle();
+        if (!TestNative.SetHandleInformation(inheritedHandle, 1, 1))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         listener.Start();
         var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
@@ -364,19 +392,16 @@ public sealed class CodeModeWorkerProcessTests
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             using var reader = new StreamReader(session.WorkerToHost, leaveOpen: true);
-            var outputLines = new List<string>();
+            string? output;
             try
             {
-                string? line;
-                while ((line = await reader.ReadLineAsync(timeout.Token)) is not null)
-                    outputLines.Add(line);
+                output = await reader.ReadLineAsync(timeout.Token);
             }
             catch (OperationCanceledException)
             {
-                throw new TimeoutException($"AppContainer probe stalled. Completed stages: {string.Join(", ", outputLines)}");
+                throw new TimeoutException("AppContainer probe did not return its result line before the timeout.");
             }
-            var output = outputLines.LastOrDefault(line => line.StartsWith("{", StringComparison.Ordinal));
-            Assert.False(string.IsNullOrWhiteSpace(output), $"AppContainer probe did not return a result. Output: {string.Join(" | ", outputLines)}");
+            Assert.False(string.IsNullOrWhiteSpace(output), "AppContainer probe did not return a result.");
 
             using var result = JsonDocument.Parse(output);
             var root = result.RootElement;
@@ -404,20 +429,44 @@ public sealed class CodeModeWorkerProcessTests
                 $"AppContainer UDP traffic reached the parent loopback listener (socket send denied: {root.GetProperty("udpSendDenied").GetBoolean()}).");
             Assert.True(root.GetProperty("childProcessDenied").GetBoolean(), "AppContainer worker could create a child process.");
             Assert.True(root.GetProperty("parentSecretAbsent").GetBoolean(), "AppContainer worker inherited a parent-only environment value.");
+            // Release the parent copy while the Worker remains alive waiting on stdin.
+            // An inherited copy would retain the original FileShare.None lock.
+            inheritedHandleFile.Dispose();
+            var sentinelReopenedExclusively = false;
+            try
+            {
+                using var reopened = new FileStream(
+                    inheritedHandleProbePath,
+                    FileMode.Open,
+                    FileAccess.ReadWrite,
+                    FileShare.None);
+                sentinelReopenedExclusively = true;
+            }
+            catch (IOException)
+            {
+                // The Worker still owns the inherited handle.
+            }
+            Assert.True(sentinelReopenedExclusively,
+                "AppContainer worker inherited an inheritable file handle outside the explicit allow-list.");
+
+            using (var releaseWriter = new StreamWriter(session.HostToWorker, leaveOpen: true) { AutoFlush = true })
+                await releaseWriter.WriteLineAsync("release");
         }
         finally
         {
             if (session is not null)
                 await session.DisposeAsync();
+            inheritedHandleFile.Dispose();
             Environment.SetEnvironmentVariable(secretVariable, previousSecret);
             listener.Stop();
             File.Delete(markerPath);
             File.Delete(profileMarkerPath);
             File.Delete(projectMarkerPath);
+            File.Delete(inheritedHandleProbePath);
         }
     }
 
-private static string FindRepositoryRoot(string startDirectory)
+    private static string FindRepositoryRoot(string startDirectory)
     {
         var current = new DirectoryInfo(startDirectory);
         while (current is not null)
@@ -460,6 +509,12 @@ private static string FindRepositoryRoot(string startDirectory)
         startInfo.ArgumentList.Add(agentAssembly);
         startInfo.ArgumentList.Add("--codemode-worker");
         return startInfo;
+    }
+
+    private static class TestNative
+    {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
     }
 
     private sealed class TestProcessSession(Process process) : ICodeModeWorkerSession

@@ -117,5 +117,10 @@ var result = new
     childProcessDenied,
     parentSecretAbsent = Environment.GetEnvironmentVariable("MATEMCP_PARENT_SECRET_PROBE") is null
 };
+
 Console.WriteLine(JsonSerializer.Serialize(result));
+Console.Out.Flush();
+
+// Keep the Worker alive so the parent can inspect whether the sentinel file handle was inherited.
+_ = await Console.In.ReadLineAsync();
 return 0;
