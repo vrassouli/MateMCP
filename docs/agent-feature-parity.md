@@ -24,7 +24,7 @@ MateMCP ships one Agent application for macOS and Windows. Supported Agent capab
 | Start after install | Per-user LaunchAgent | User process | Delivery parity regression test |
 | Start on sign-in | Per-user LaunchAgent | Per-user startup shortcut | Delivery parity regression test |
 | Project-scoped native image content delivery (filesystem_read_image) | Shared Agent implementation | Shared Agent implementation | ProjectImageToolsTests plus macOS/Windows Agent build/package CI |
-| Native Code Mode (codemode_execute) | Constrained in-process Jint runtime; OS-isolated worker pending #373 | Constrained in-process Jint runtime; OS-isolated worker pending #373 | Existing runtime/tool tests; real AppContainer/Seatbelt process isolation and adversarial tests remain release gates |
+| Native Code Mode (`codemode_execute`) | Windows opt-in AppContainer + Job Object Worker is wired to `CodeModeExecutor`; project permissions, approvals, and AuditLog are preserved; real probes cover parent temp/profile/project read/write denial, loopback TCP/UDP, child-process denial, and environment stripping | No isolated launcher; independently signed per-user LaunchAgent/XPC helper, App Sandbox entitlements, signing and lifecycle validation remain outstanding | Windows Worker/Executor process tests and CI; macOS XPC/helper isolation tests plus cross-platform adversarial/resource coverage remain release gates |
 
 ## Interactive terminal design rule
 

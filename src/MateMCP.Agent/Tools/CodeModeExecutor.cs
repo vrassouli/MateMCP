@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MateMCP.Agent.Audit;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -22,7 +23,7 @@ public interface ICodeModeExecutor
 }
 
 /// <summary>Composes existing MCP tools through the SDK's own argument binding and invocation path.</summary>
-public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
+public sealed class CodeModeExecutor(AuditLog audit, IConfiguration configuration) : ICodeModeExecutor
 {
     public const int MaxToolCalls = 32;
     public const int MaxConcurrentToolCalls = 4;
@@ -237,11 +238,9 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
             }
         }
 
-        string InvokeTool(string name, string argumentsJson)
-            => InvokeToolAsync(name, argumentsJson, ct).GetAwaiter().GetResult();
-
-        string InvokeParallel(string operationsJson)
+        async Task<string> InvokeParallelAsync(string operationsJson, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
             using var operationsDocument = JsonDocument.Parse(operationsJson);
             if (operationsDocument.RootElement.ValueKind != JsonValueKind.Array)
                 throw new ArgumentException("Parallel operations must be a JSON array.", nameof(operationsJson));
@@ -250,8 +249,6 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
             if (operations.Length is < 1 or > MaxConcurrentToolCalls)
                 throw new CodeModeLimitExceededException($"A parallel batch must contain between 1 and {MaxConcurrentToolCalls} operations.");
 
-            // Validate the complete batch before starting any operation. A malformed later item
-            // must not leave earlier operations running after the JavaScript call has failed.
             if (Volatile.Read(ref internalCalls) + operations.Length > MaxToolCalls)
                 throw new CodeModeLimitExceededException($"Code Mode exceeded the limit of {MaxToolCalls} internal tool calls.");
 
@@ -281,12 +278,11 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
             }
 
             var pending = pendingCalls
-                .Select(operation => InvokeToolAsync(operation.Name, operation.ArgumentsJson, ct))
+                .Select(operation => InvokeToolAsync(operation.Name, operation.ArgumentsJson, token))
                 .ToArray();
-            var results = Task.WhenAll(pending).GetAwaiter().GetResult();
+            var results = await Task.WhenAll(pending).ConfigureAwait(false);
             return "[" + string.Join(",", results) + "]";
         }
-
         void IncludeResult(string callId)
         {
             lock (contentLock)
@@ -300,7 +296,7 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
 
         try
         {
-            var resultJson = await _runtime.ExecuteAsync(source, catalogJson, InvokeTool, InvokeParallel, IncludeResult, ct);
+            var resultJson = await ExecuteScriptAsync(source, catalogJson, InvokeToolAsync, InvokeParallelAsync, IncludeResult, ct);
             using var resultDocument = JsonDocument.Parse(resultJson);
             var result = resultDocument.RootElement.Clone();
             stopwatch.Stop();
@@ -360,6 +356,48 @@ public sealed class CodeModeExecutor(AuditLog audit) : ICodeModeExecutor
         }
     }
 
+    private async Task<string> ExecuteScriptAsync(
+        string source,
+        string catalogJson,
+        Func<string, string, CancellationToken, Task<string>> invokeToolAsync,
+        Func<string, CancellationToken, Task<string>> invokeParallelAsync,
+        Action<string> includeResult,
+        CancellationToken cancellationToken)
+    {
+        if (!bool.TryParse(configuration["Mate:CodeMode:IsolatedWorkerEnabled"], out var isolatedWorkerEnabled) ||
+            !isolatedWorkerEnabled)
+        {
+            return await _runtime.ExecuteAsync(
+                source,
+                catalogJson,
+                (name, argumentsJson) => invokeToolAsync(name, argumentsJson, cancellationToken).GetAwaiter().GetResult(),
+                operationsJson => invokeParallelAsync(operationsJson, cancellationToken).GetAwaiter().GetResult(),
+                includeResult,
+                cancellationToken);
+        }
+
+        if (!OperatingSystem.IsWindowsVersionAtLeast(6, 2))
+        {
+            throw new PlatformNotSupportedException(
+                "The isolated Code Mode worker is currently supported only on Windows. No in-process fallback is permitted when isolation is enabled.");
+        }
+
+        var workerAssemblyPath = typeof(CodeModeWorkerEntryPoint).Assembly.Location;
+        var session = WindowsAppContainerWorkerSession.Start(workerAssemblyPath);
+        return await new CodeModeWorkerSupervisor().ExecuteAsync(
+            session,
+            source,
+            catalogJson,
+            invokeToolAsync,
+            invokeParallelAsync,
+            (callId, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                includeResult(callId);
+                return Task.CompletedTask;
+            },
+            cancellationToken);
+    }
     private static Dictionary<string, RegisteredTool> CreateToolCatalog(IServiceProvider services)
     {
         var result = new Dictionary<string, RegisteredTool>(StringComparer.Ordinal);

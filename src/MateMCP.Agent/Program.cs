@@ -13,6 +13,8 @@ using Microsoft.AspNetCore.RateLimiting;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Server;
 
+if (await CodeModeWorkerEntryPoint.TryRunAsync(args)) return;
+
 var builder = WebApplication.CreateBuilder(args);
 var userConfigPath = ConfigurationBootstrap.EnsureUserConfiguration();
 var agentDataDirectory = Path.GetDirectoryName(userConfigPath)!;

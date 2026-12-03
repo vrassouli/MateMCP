@@ -46,15 +46,19 @@ Launch with STARTUPINFOEX and PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES. Expli
 
 Create the worker suspended, assign it to a Job Object, then resume it. Apply kill-on-job-close, active-process limit one (blocks child processes), per-process memory limit, CPU hard cap/rate control, and host-enforced wall-clock limit. Worker/runtime files must be readable without granting access to the user's profile/project roots; the worker must not write to the Agent install directory.
 
-Validate the real token, effective ACLs, environment, handle inheritance, network denial, child-process denial, Job limits, and crash cleanup on a Windows runner. A successful compile is not evidence of isolation.
+Validate the real token, effective ACLs, environment, handle inheritance, network denial, child-process denial, Job limits, and crash cleanup on a Windows runner. A successful compile is not evidence of isolation. The separate `MateMCP.Agent.AppContainerProbe` test executable exercises restrictions from inside the actual AppContainer rather than adding a diagnostic mode to the production Agent.
 
 ## macOS backend
 
-Use a deny-default Seatbelt SBPL profile. Allow only the worker executable/runtime and minimum read-only system paths needed to start .NET, plus a dedicated empty temp directory if required. Deny user-profile/project reads, writes outside that temp directory, all inbound/outbound network, process creation, and unrelated Mach/IPC access. Pass only private IPC handles and a minimal environment. Canonicalize paths and pass them as SBPL parameters; never interpolate user-controlled paths into policy source.
+There is no macOS launcher implemented yet. The installed Agent is a separate per-user LaunchAgent, while the desktop Companion is a Mac Catalyst app. The current Agent/Companion packaging and ad-hoc signing flow do not establish an independently restricted worker process.
 
-The current practical launcher is /usr/bin/sandbox-exec. Apple marks it deprecated and has not published a general replacement for applying Seatbelt profiles to arbitrary non-App-Sandbox CLI processes. Detect support, validate the policy, fail closed when unavailable, and keep the backend behind an interface so a supported replacement can be adopted. Test effective restrictions on currently supported macOS versions and packaged/development paths.
+A direct child launched through `Process`/`NSTask` inherits the parent's App Sandbox; it does not gain a different entitlement set. Apple distinguishes an XPC service (tied to the client lifetime and embedded in an app/framework) from a LaunchAgent (one process per logged-in user). For this product, the more compatible candidate is a dedicated per-user LaunchAgent helper that exposes one narrowly scoped MachServices/XPC endpoint and remains available when the Companion UI exits. On macOS 13+, `SMAppService.agent(plistName:)` can register a LaunchAgent packaged inside the containing app; older supported versions need a separately validated legacy installation path.
 
-Seatbelt enforces a kernel sandbox policy but does not change the worker's POSIX UID. This design does not claim a separate Unix account. A separate UID would require a privileged install-time helper and separately reviewed account lifecycle; do not silently add a shared service account to a per-user install.
+The helper must be a separately signed executable/bundle with App Sandbox enabled and no network, file, process, or unrelated IPC entitlements. The host Agent connects through the one documented XPC endpoint; request payloads remain on the existing length-bounded worker protocol. Validate whether a macOS App Group is required for sandboxed-to-unsandboxed IPC and ensure both binaries have a compatible signing identity. Apple's documentation permits App Groups for IPC between sandboxed and nonsandboxed macOS apps, while global Mach lookup otherwise requires an explicit entitlement. The current CI's ad-hoc signing does not prove that signing/entitlement chain; Developer ID/team identity, packaging, registration, and install/uninstall lifecycle are explicit prerequisites, not assumptions.
+
+Do not make `/usr/bin/sandbox-exec` the production security boundary. It is not the selected architecture for this project; any experimental use must remain isolated from release claims and must fail closed if unavailable. Test effective restrictions on currently supported macOS versions and packaged/development paths.
+
+The XPC/App Sandbox candidate does not imply a separate POSIX UID. Do not silently add a shared service account or privileged installer helper; any separate-account design requires an explicit lifecycle and privilege review.
 
 macOS wall-clock/resource watchdog must terminate workers exceeding bounds. Parent-side RSS/CPU monitoring is not equivalent to Windows Job Object hard quotas. This difference remains a release gate until adversarial tests establish acceptable bounds or a stronger supported primitive is adopted.
 
@@ -69,10 +73,10 @@ Both platform CI jobs must execute real sandboxed child processes, not only unit
 | Area | Required assertion |
 | --- | --- |
 | Identity/environment | Restricted identity is active; secret-shaped parent environment values are absent |
-| Handles | Only IPC handles are inherited; worker cannot inspect/control Agent |
-| Filesystem | Home/profile, SSH/cloud credentials, project roots, Agent config, arbitrary temp paths are denied |
-| Network | DNS, public TCP/UDP, loopback, and Unix sockets denied |
-| Process | Shell, child process, fork/exec, helper launch denied |
+| Handles | Only IPC handles are placed in the explicit inherited-handle allow-list; child-side proof of the complete inherited handle table remains outstanding |
+| Filesystem | Home/profile, SSH/cloud credentials, project roots, Agent config, arbitrary temp paths are denied (Windows temp, profile and repository-root read/write probes implemented) |
+| Network | DNS, public TCP/UDP, loopback, and Unix sockets denied (Windows loopback TCP and UDP currently tested) |
+| Process | Shell, child process, fork/exec, helper launch denied (Windows child process currently tested) |
 | Resources | Infinite loop, deep recursion, array/regex pressure, oversized frames/results, memory/CPU pressure bounded |
 | Cancellation | Cancellation during Jint and during host tool invocation kills worker and releases host work |
 | IPC | Invalid length/JSON/type/version, replay/duplicate ID, oversized response, EOF fail closed |
@@ -85,7 +89,30 @@ Run the full Agent suite plus Windows/macOS Agent package workflows. Keep Issue 
 ## Implementation sequence
 
 1. Add worker mode, protocol DTOs, bounded frame parser, supervisor abstraction, and protocol tests without changing the public MCP tool contract.
-2. Implement and adversarially validate Windows AppContainer + Job Object backend.
-3. Implement and adversarially validate macOS Seatbelt backend and watchdog; verify minimum/current supported macOS.
-4. Integrate the host tool bridge while preserving principal, DI scope, approvals, and AuditLog.
+2. Implemented: Windows AppContainer + Job Object launcher. Still required: adversarially validate effective file, network, process, handle, resource, and cleanup restrictions.
+3. Resolve the macOS Agent/Companion launch boundary, then implement and adversarially validate an independently signed XPC/helper backend and watchdog on supported macOS versions.
+4. Implemented and exercised (opt-in Windows): `CodeModeExecutor` dispatches to the supervisor while preserving the original principal, request DI scope, approvals, and AuditLog; Windows end-to-end tests cover project-permission enforcement and browser-approval denial.
 5. Add cross-platform process tests and package checks. Only then enable isolated execution by default. During development the in-process runtime must remain explicitly labeled non-sandboxed; never use it as an automatic fallback.
+
+## Current implementation checkpoint
+
+- Implemented: strict length-prefixed framing, envelope/version/type/ID validation, `--codemode-worker` early startup mode, worker-side IPC client, background cancellation reception, and process-level protocol tests.
+- Implemented: host-side worker supervisor/IPC dispatcher, catalog allow-list enforcement, bounded argument/result validation, request ID sequencing, process termination on cancellation/protocol failure, and a Windows AppContainer launcher.
+- Windows verification completed on Dev01: the worker is launched with a real AppContainer token, zero declared capabilities, an explicit inherited-handle allow-list, and Job Object limits (single process, 512 MiB process/job memory, 50% CPU hard cap, kill-on-job-close). This proves the configured launch path, not the complete adversarial threat matrix.
+- Windows process-level tests now verify that marker files under the parent temp directory, user profile and repository root cannot be read or written; loopback TCP and UDP traffic are denied; child-process creation is denied; and a parent-only environment variable is absent. The launcher passes only its explicit IPC handle allow-list to CreateProcess; independent child-side inherited-handle visibility verification remains outstanding. Still outstanding: DNS/public TCP/UDP/Unix-socket denial, resource-limit enforcement under load, independent inherited-handle visibility verification, and cleanup under hostile exits.
+- A dedicated PR workflow, `.github/workflows/windows-codemode-isolation.yml`, now builds the Agent test project and runs the process/AppContainer, fail-closed supervisor, and executor host-bridge test classes on `windows-2025` for relevant changes. The workflow is authored locally; its first remote run is pending the branch update.
+- Outstanding on macOS: there is no isolated worker launcher yet. The Agent is installed as a separate per-user LaunchAgent; the current Companion is a Mac Catalyst app and its existing packaging does not provide an independently sandboxed worker target.
+- macOS architecture decision: do not treat `Process.Start` as a way to create a sandbox with different entitlements. Apple documents that a child launched by `Process`/`NSTask` inherits the parent's App Sandbox. The current candidate is a separately signed per-user LaunchAgent helper exposing a narrowly scoped MachServices/XPC endpoint; it must be packaged, registered, signed, and tested independently of Companion UI lifetime. App Group / Mach lookup entitlements and the current ad-hoc signing limitation must be resolved. `sandbox-exec` is not accepted as the production security boundary.
+- Implemented on Windows (opt-in): `CodeModeExecutor` launches the supervisor when `Mate:CodeMode:IsolatedWorkerEnabled=true`; end-to-end Windows tests exercise tool invocation through the AppContainer while preserving project permissions, request context, approval denial, and audit. The setting remains disabled by default while validation is incomplete. On platforms without a verified worker backend, enabling it fails closed; there is no silent fallback to in-process Jint. With the setting disabled, the existing in-process Jint path remains active.
+- The process tests that use an ordinary child process on non-Windows systems verify only IPC/protocol behavior. They are not macOS isolation tests and do not change the current threat model.
+
+The Windows launcher passes the AppContainer SID as its canonical string form to GetAppContainerFolderPath (PCWSTR), not as the binary SID pointer (PSID).
+
+
+## Apple platform references
+
+- [XPC overview and service process types](https://developer.apple.com/documentation/xpc)
+- [Creating XPC services](https://developer.apple.com/documentation/xpc/creating-xpc-services)
+- [SMAppService](https://developer.apple.com/documentation/servicemanagement/smappservice)
+- [App Groups entitlement and macOS IPC](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.application-groups)
+- [App Sandbox helper-process guidance](https://developer.apple.com/documentation/security/discovering-and-diagnosing-app-sandbox-violations)

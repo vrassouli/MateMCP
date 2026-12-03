@@ -25,6 +25,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/MateMCP.Agent/MateMCP.Agent.csproj" />
+    <ProjectReference Include="../MateMCP.Agent.AppContainerProbe/MateMCP.Agent.AppContainerProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../MateMCP.Agent.CredentialPrompt/MateMCP.Agent.CredentialPrompt.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

@@ -61,6 +61,7 @@ public sealed class CodeModeToolInvocationTests : IDisposable
         services.AddSingleton<ICredentialStore>(new UserSecretStore(Path.Combine(_root, "secrets", "index.json")));
         services.AddSingleton(new CredentialInjectionRateLimiter(Options.Create(options)));
         services.AddSingleton<ApprovalService>();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Mate:CodeMode:IsolatedWorkerEnabled"] = OperatingSystem.IsWindows() ? "true" : "false" }).Build());
         services.AddSingleton<ICodeModeExecutor, CodeModeExecutor>();
 
         using var rootServices = services.BuildServiceProvider();
@@ -141,6 +142,7 @@ public sealed class CodeModeToolInvocationTests : IDisposable
         services.AddSingleton<ICredentialStore>(new UserSecretStore(Path.Combine(_root, "limit-secrets", "index.json")));
         services.AddSingleton(new CredentialInjectionRateLimiter(Options.Create(options)));
         services.AddSingleton<ApprovalService>();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection().Build());
         services.AddSingleton<ICodeModeExecutor, CodeModeExecutor>();
 
         using var rootServices = services.BuildServiceProvider();
@@ -218,6 +220,7 @@ public sealed class CodeModeToolInvocationTests : IDisposable
         services.AddSingleton<ICredentialStore>(new UserSecretStore(Path.Combine(_root, "call-limit-secrets", "index.json")));
         services.AddSingleton(new CredentialInjectionRateLimiter(Options.Create(options)));
         services.AddSingleton<ApprovalService>();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection().Build());
         services.AddSingleton<ICodeModeExecutor, CodeModeExecutor>();
 
         using var rootServices = services.BuildServiceProvider();
@@ -285,6 +288,7 @@ public sealed class CodeModeToolInvocationTests : IDisposable
         services.AddSingleton<ICredentialStore>(new UserSecretStore(Path.Combine(_root, "approval-secrets", "index.json")));
         services.AddSingleton(new CredentialInjectionRateLimiter(Options.Create(options)));
         services.AddSingleton<ApprovalService>();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Mate:CodeMode:IsolatedWorkerEnabled"] = OperatingSystem.IsWindows() ? "true" : "false" }).Build());
         services.AddSingleton<ICodeModeExecutor, CodeModeExecutor>();
 
         using var rootServices = services.BuildServiceProvider();
