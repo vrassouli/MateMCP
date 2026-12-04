@@ -105,7 +105,7 @@ public sealed class MacOSAppSandboxWorkerSession : ICodeModeWorkerSession
         if (!_process.HasExited)
         {
             // Kill ordinary descendants as a group first, then sweep descendants that
-            // changed groups but remain parented to the Worker. RLIMIT_NPROC=1 prevents
+            // changed groups but remain parented to the Worker. RLIMIT_NPROC=0 prevents
             // new Worker children after startup; this cleanup is defense-in-depth.
             // Avoid signaling a stale process-group ID after the leader has exited.
             _ = kill(-_process.Id, SigKill);

@@ -6,7 +6,7 @@ namespace MateMCP.Agent.Tools;
 
 /// <summary>
 /// Applies per-process macOS resource ceilings before the Worker accepts untrusted code.
-/// RLIMIT_NPROC is set to one and verified with a real Process.Start probe so the Worker
+/// RLIMIT_NPROC is set to zero and verified with a real Process.Start probe so the Worker
 /// cannot create child processes that could detach from its process group.
 /// </summary>
 internal static class MacOSCodeModeWorkerLimits
@@ -23,7 +23,7 @@ internal static class MacOSCodeModeWorkerLimits
     private const ulong CpuHardSeconds = 125;
     private const ulong MaxFileSizeBytes = 16 * 1024 * 1024;
     private const ulong MaxOpenFiles = 1024;
-    private const ulong MaxProcesses = 1;
+    private const ulong MaxProcesses = 0;
     private const ulong NoCoreDumps = 0;
     private const int ErrnoOperationNotPermitted = 1;
     private const int ErrnoTryAgain = 35;
@@ -76,7 +76,7 @@ internal static class MacOSCodeModeWorkerLimits
                 // The probe child exited before it could be terminated.
             }
 
-            throw new InvalidOperationException("The macOS Worker can still create child processes despite RLIMIT_NPROC=1.");
+            throw new InvalidOperationException("The macOS Worker can still create child processes despite RLIMIT_NPROC=0.");
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode is ErrnoOperationNotPermitted or ErrnoTryAgain)
         {

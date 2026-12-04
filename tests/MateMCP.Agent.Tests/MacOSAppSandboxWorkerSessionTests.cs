@@ -215,7 +215,7 @@ public sealed class MacOSAppSandboxWorkerSessionTests
                     if (sscanf(setsidOutput, "%d;%d;%d", &sessionId, &sessionError, &detachedChild) != 3) return 25;
                     pid_t child = 0; char *const childArgs[] = { "/bin/sleep", "60", NULL };
                     if (posix_spawn(&child, "/bin/sleep", NULL, NULL, childArgs, environ) != 0) return 21;
-                    struct rlimit processLimit = { 1, 1 };
+                    struct rlimit processLimit = { 0, 0 };
                     if (setrlimit(RLIMIT_NPROC, &processLimit) != 0) return 26;
                     pid_t blockedChild = 0;
                     int processSpawnError = posix_spawn(&blockedChild, "/bin/sleep", NULL, NULL, childArgs, environ);
@@ -261,7 +261,7 @@ public sealed class MacOSAppSandboxWorkerSessionTests
             var detachedSessionId = values[8];
             Assert.Equal(0, values[9]); // a non-leader child can call setsid inside App Sandbox
             detachedChildPid = values[10];
-            Assert.Equal(35, values[11]); // RLIMIT_NPROC=1 blocks additional process creation with EAGAIN
+            Assert.Equal(35, values[11]); // RLIMIT_NPROC=0 blocks additional process creation with EAGAIN
             Assert.True(detachedSessionId > 0);
             Assert.Equal(detachedSessionId, getpgid(detachedChildPid));
             Assert.Equal(session.ProcessId, getpgid(childPid));
