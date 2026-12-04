@@ -4,7 +4,9 @@ namespace MateMCP.Agent.Tools;
 
 /// <summary>
 /// Gives the macOS Worker a dedicated process group before it accepts untrusted code.
-/// App Sandbox denies setsid() in the local probe; the host also sweeps the process tree.
+/// Group termination cleans up ordinary descendants; App Sandbox does not prevent a
+/// non-leader child from calling setsid(), so detached/reparented descendants can escape.
+/// The host also performs a best-effort process-tree sweep.
 /// </summary>
 internal static class MacOSCodeModeWorkerProcessGroup
 {
