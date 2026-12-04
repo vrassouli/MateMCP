@@ -75,6 +75,11 @@ public sealed class MacOSAppSandboxWorkerSession : ICodeModeWorkerSession
         startInfo.Environment.Clear();
         startInfo.Environment["PATH"] = "/usr/bin:/bin";
         startInfo.Environment["LANG"] = "en_US.UTF-8";
+        // This caps the managed GC heap. Native allocations and the total process
+        // footprint are not covered by this runtime setting; POSIX limits are also
+        // applied by the Worker before accepting an execution request.
+        startInfo.Environment["DOTNET_GCHeapHardLimit"] = MacOSCodeModeWorkerLimits.GcHeapHardLimitHex;
+        startInfo.Environment["DOTNET_GCConserveMemory"] = "9";
 
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         try

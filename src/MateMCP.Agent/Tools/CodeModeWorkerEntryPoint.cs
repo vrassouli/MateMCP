@@ -25,6 +25,20 @@ public static class CodeModeWorkerEntryPoint
             return true;
         }
 
+        if (OperatingSystem.IsMacOS())
+        {
+            try
+            {
+                MacOSCodeModeWorkerLimits.Apply();
+            }
+            catch (Exception ex)
+            {
+                await WriteDiagnosticAsync(Console.Error, $"macOS Code Mode Worker resource limits could not be applied ({ex.GetType().Name}: {ex.Message}).");
+                Environment.ExitCode = 78;
+                return true;
+            }
+        }
+
         Environment.ExitCode = await RunAsync(
             Console.OpenStandardInput(),
             Console.OpenStandardOutput(),

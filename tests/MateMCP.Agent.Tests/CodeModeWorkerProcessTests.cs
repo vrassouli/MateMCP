@@ -508,6 +508,14 @@ public sealed class CodeModeWorkerProcessTests
         };
         startInfo.ArgumentList.Add(agentAssembly);
         startInfo.ArgumentList.Add("--codemode-worker");
+        if (OperatingSystem.IsMacOS())
+        {
+            // The generic process-session tests exercise the same worker entrypoint
+            // without App Sandbox. Supply the same runtime cap so macOS resource-limit
+            // initialization is covered there as well.
+            startInfo.Environment["DOTNET_GCHeapHardLimit"] = MacOSCodeModeWorkerLimits.GcHeapHardLimitHex;
+            startInfo.Environment["DOTNET_GCConserveMemory"] = "9";
+        }
         return startInfo;
     }
 
