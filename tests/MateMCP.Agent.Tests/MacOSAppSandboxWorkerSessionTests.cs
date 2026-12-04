@@ -82,9 +82,12 @@ public sealed class MacOSAppSandboxWorkerSessionTests
             return;
 
         var root = Path.Combine(Path.GetTempPath(), $"matemcp-footprint-probe-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(root);
+        var bundlePath = Path.Combine(root, MacOSAppSandboxWorkerSession.WorkerBundleName);
+        var executableDirectory = Path.Combine(bundlePath, "Contents", "MacOS");
+        Directory.CreateDirectory(executableDirectory);
         var sourcePath = Path.Combine(root, "footprint-probe.c");
-        var executablePath = Path.Combine(root, "footprint-probe");
+        var executablePath = Path.Combine(executableDirectory, MacOSAppSandboxWorkerSession.WorkerExecutableName);
+        var entitlementsPath = Path.Combine(root, "entitlements.plist");
         await File.WriteAllTextAsync(sourcePath, """
             #include <stdio.h>
             #include <stdlib.h>
@@ -107,7 +110,26 @@ public sealed class MacOSAppSandboxWorkerSessionTests
         System.Diagnostics.Process? process = null;
         try
         {
+            await File.WriteAllTextAsync(Path.Combine(bundlePath, "Contents", "Info.plist"), """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0"><dict>
+                  <key>CFBundleIdentifier</key><string>com.matemcp.agent.codemode.worker</string>
+                  <key>CFBundleExecutable</key><string>MateMCP.CodeModeWorker</string>
+                  <key>CFBundlePackageType</key><string>APPL</string>
+                </dict></plist>
+                """);
+            await File.WriteAllTextAsync(entitlementsPath, """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0"><dict>
+                  <key>com.apple.security.app-sandbox</key><true/>
+                  <key>com.apple.security.cs.allow-jit</key><true/>
+                </dict></plist>
+                """);
             await RunToolAsync("/usr/bin/clang", sourcePath, "-o", executablePath);
+            await RunToolAsync("/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", "--entitlements", entitlementsPath, bundlePath);
+            await RunToolAsync("/usr/bin/codesign", "--verify", "--deep", "--strict", bundlePath);
             var startInfo = new System.Diagnostics.ProcessStartInfo
             {
                 FileName = executablePath,
