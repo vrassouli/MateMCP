@@ -24,11 +24,15 @@ internal sealed class MacOSWorkerPhysicalFootprintMonitor : IAsyncDisposable
     private readonly Task _monitorTask;
     private int _limitExceeded;
     private int _monitorFailed;
+    private int _sampleCount;
+    private long _peakObservedFootprintBytes;
     private int _disposed;
 
     public bool LimitExceeded => Volatile.Read(ref _limitExceeded) != 0;
     public bool MonitorFailed => Volatile.Read(ref _monitorFailed) != 0;
     public ulong MaximumFootprintBytes => _maximumFootprintBytes;
+    public ulong PeakObservedFootprintBytes => checked((ulong)Math.Max(0, Interlocked.Read(ref _peakObservedFootprintBytes)));
+    public int SampleCount => Volatile.Read(ref _sampleCount);
 
     public MacOSWorkerPhysicalFootprintMonitor(Process process, ulong maximumFootprintBytes, Func<Task> terminateAsync)
     {
@@ -42,7 +46,8 @@ internal sealed class MacOSWorkerPhysicalFootprintMonitor : IAsyncDisposable
         _process = process;
         _maximumFootprintBytes = maximumFootprintBytes;
         _terminateAsync = terminateAsync;
-        _ = ReadPhysicalFootprintBytes(process.Id);
+        var initialFootprint = ReadPhysicalFootprintBytes(process.Id);
+        _peakObservedFootprintBytes = checked((long)initialFootprint);
         _monitorTask = Task.Run(MonitorAsync);
     }
 
@@ -87,6 +92,7 @@ internal sealed class MacOSWorkerPhysicalFootprintMonitor : IAsyncDisposable
                 try { footprint = ReadPhysicalFootprintBytes(_process.Id); }
                 catch (Win32Exception) when (_process.HasExited) { return; }
 
+                RecordFootprintSample(footprint);
                 if (footprint <= _maximumFootprintBytes)
                     continue;
 
@@ -104,6 +110,20 @@ internal sealed class MacOSWorkerPhysicalFootprintMonitor : IAsyncDisposable
             Interlocked.Exchange(ref _monitorFailed, 1);
             try { await _terminateAsync().ConfigureAwait(false); }
             catch { /* The monitor failure is already recorded. */ }
+        }
+    }
+
+    private void RecordFootprintSample(ulong footprint)
+    {
+        Interlocked.Increment(ref _sampleCount);
+        var observed = checked((long)footprint);
+        var peak = Interlocked.Read(ref _peakObservedFootprintBytes);
+        while (observed > peak)
+        {
+            var prior = Interlocked.CompareExchange(ref _peakObservedFootprintBytes, observed, peak);
+            if (prior == peak)
+                return;
+            peak = prior;
         }
     }
 

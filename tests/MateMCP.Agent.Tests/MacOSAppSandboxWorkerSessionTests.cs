@@ -75,8 +75,11 @@ public sealed class MacOSAppSandboxWorkerSessionTests
         Assert.Equal("42", recoveryResult);
     }
 
-    [Fact]
-    public async Task Physical_footprint_monitor_terminates_a_process_that_exceeds_its_budget()
+    [Theory]
+    [InlineData(64)]
+    [InlineData(128)]
+    [InlineData(192)]
+    public async Task Physical_footprint_monitor_terminates_a_process_that_exceeds_its_budget(int allocationMegabytes)
     {
         if (!OperatingSystem.IsMacOS())
             return;
@@ -92,12 +95,13 @@ public sealed class MacOSAppSandboxWorkerSessionTests
             #include <stdio.h>
             #include <stdlib.h>
             #include <unistd.h>
-            int main(void) {
+            int main(int argc, char **argv) {
                 puts("ready");
                 fflush(stdout);
                 char command[16] = {0};
                 if (fgets(command, sizeof(command), stdin) == NULL) return 2;
-                const size_t size = 192UL * 1024UL * 1024UL;
+                const size_t megabytes = argc > 1 ? strtoul(argv[1], NULL, 10) : 192UL;
+                const size_t size = megabytes * 1024UL * 1024UL;
                 volatile unsigned char *memory = malloc(size);
                 if (memory == NULL) return 3;
                 for (size_t i = 0; i < size; i += 4096) memory[i] = 1;
@@ -138,6 +142,7 @@ public sealed class MacOSAppSandboxWorkerSessionTests
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
+            startInfo.ArgumentList.Add(allocationMegabytes.ToString(System.Globalization.CultureInfo.InvariantCulture));
             process = System.Diagnostics.Process.Start(startInfo)
                 ?? throw new InvalidOperationException("Could not start the physical-footprint probe.");
 
@@ -146,9 +151,10 @@ public sealed class MacOSAppSandboxWorkerSessionTests
             var baseline = MacOSWorkerPhysicalFootprintMonitor.ReadPhysicalFootprintBytes(process.Id);
             Assert.True(baseline > 0);
 
+            var budget = checked(baseline + 32UL * 1024 * 1024);
             await using var monitor = new MacOSWorkerPhysicalFootprintMonitor(
                 process,
-                checked(baseline + 32UL * 1024 * 1024),
+                budget,
                 async () =>
                 {
                     if (!process.HasExited)
@@ -159,8 +165,14 @@ public sealed class MacOSAppSandboxWorkerSessionTests
             await process.StandardInput.WriteLineAsync("allocate");
             await process.StandardInput.FlushAsync(timeout.Token);
             await process.WaitForExitAsync(timeout.Token);
+            var sampledPeak = monitor.PeakObservedFootprintBytes;
+            var sampledOvershoot = sampledPeak > budget ? sampledPeak - budget : 0;
+            Console.WriteLine(
+                $"[CodeMode footprint stress] allocation={allocationMegabytes}MiB baseline={baseline}B budget={budget}B peakSample={sampledPeak}B observedOvershoot={sampledOvershoot}B samples={monitor.SampleCount}");
             Assert.True(monitor.LimitExceeded, "The physical-footprint watchdog did not terminate the over-budget process.");
             Assert.False(monitor.MonitorFailed);
+            Assert.True(monitor.SampleCount > 0, "The watchdog did not record any footprint samples.");
+            Assert.True(sampledPeak > budget, "The recorded peak sample did not exceed the configured budget.");
         }
         finally
         {
