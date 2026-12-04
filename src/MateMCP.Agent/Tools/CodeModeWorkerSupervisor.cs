@@ -70,7 +70,13 @@ public sealed class CodeModeWorkerSupervisor
                     session.WorkerToHost,
                     cancellationToken: cancellationToken);
                 if (frame is null)
+                {
+                    if (session is MacOSAppSandboxWorkerSession macOSSession && macOSSession.PhysicalFootprintLimitExceeded)
+                        throw new CodeModeWorkerException("resource_limit", "The macOS Code Mode Worker exceeded its physical-memory budget and was terminated.");
+                    if (session is MacOSAppSandboxWorkerSession failedMonitorSession && failedMonitorSession.PhysicalFootprintMonitorFailed)
+                        throw new CodeModeWorkerException("resource_monitor", "The macOS Code Mode Worker resource monitor failed; the Worker was terminated.");
                     throw new EndOfStreamException("Code Mode worker exited before sending a terminal message.");
+                }
 
                 var message = CodeModeWorkerProtocol.DeserializeMessage(frame);
                 switch (message.Type)

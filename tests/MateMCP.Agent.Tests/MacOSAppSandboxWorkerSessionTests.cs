@@ -76,6 +76,83 @@ public sealed class MacOSAppSandboxWorkerSessionTests
     }
 
     [Fact]
+    public async Task Physical_footprint_monitor_terminates_a_process_that_exceeds_its_budget()
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+
+        var root = Path.Combine(Path.GetTempPath(), $"matemcp-footprint-probe-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var sourcePath = Path.Combine(root, "footprint-probe.c");
+        var executablePath = Path.Combine(root, "footprint-probe");
+        await File.WriteAllTextAsync(sourcePath, """
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <unistd.h>
+            int main(void) {
+                puts("ready");
+                fflush(stdout);
+                char command[16] = {0};
+                if (fgets(command, sizeof(command), stdin) == NULL) return 2;
+                const size_t size = 192UL * 1024UL * 1024UL;
+                volatile unsigned char *memory = malloc(size);
+                if (memory == NULL) return 3;
+                for (size_t i = 0; i < size; i += 4096) memory[i] = 1;
+                puts("allocated");
+                fflush(stdout);
+                for (;;) pause();
+            }
+            """);
+
+        System.Diagnostics.Process? process = null;
+        try
+        {
+            await RunToolAsync("/usr/bin/clang", sourcePath, "-o", executablePath);
+            var startInfo = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = executablePath,
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            process = System.Diagnostics.Process.Start(startInfo)
+                ?? throw new InvalidOperationException("Could not start the physical-footprint probe.");
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            Assert.Equal("ready", await process.StandardOutput.ReadLineAsync(timeout.Token));
+            var baseline = MacOSWorkerPhysicalFootprintMonitor.ReadPhysicalFootprintBytes(process.Id);
+            Assert.True(baseline > 0);
+
+            await using var monitor = new MacOSWorkerPhysicalFootprintMonitor(
+                process,
+                checked(baseline + 32UL * 1024 * 1024),
+                async () =>
+                {
+                    if (!process.HasExited)
+                        process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync(timeout.Token);
+                });
+
+            await process.StandardInput.WriteLineAsync("allocate");
+            await process.StandardInput.FlushAsync(timeout.Token);
+            await process.WaitForExitAsync(timeout.Token);
+            Assert.True(monitor.LimitExceeded, "The physical-footprint watchdog did not terminate the over-budget process.");
+            Assert.False(monitor.MonitorFailed);
+        }
+        finally
+        {
+            if (process is not null)
+            {
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { }
+                process.Dispose();
+            }
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
     public async Task Signed_app_sandbox_worker_is_killed_when_the_host_cancels_execution()
     {
         if (!OperatingSystem.IsMacOS() || string.IsNullOrWhiteSpace(WorkerBundlePath))

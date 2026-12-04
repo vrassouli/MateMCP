@@ -24,13 +24,21 @@ public sealed class MacOSAppSandboxWorkerSession : ICodeModeWorkerSession
 
     private readonly Process _process;
     private readonly Task _standardErrorDrain;
+    private readonly MacOSWorkerPhysicalFootprintMonitor _physicalFootprintMonitor;
     private int _disposed;
 
     private MacOSAppSandboxWorkerSession(Process process)
     {
         _process = process;
         _standardErrorDrain = DrainStandardErrorAsync(process.StandardError);
+        _physicalFootprintMonitor = new MacOSWorkerPhysicalFootprintMonitor(
+            process,
+            MacOSWorkerPhysicalFootprintMonitor.DefaultMaximumFootprintBytes,
+            KillAsync);
     }
+
+    public bool PhysicalFootprintLimitExceeded => _physicalFootprintMonitor.LimitExceeded;
+    public bool PhysicalFootprintMonitorFailed => _physicalFootprintMonitor.MonitorFailed;
 
     public Stream HostToWorker => _process.StandardInput.BaseStream;
     public Stream WorkerToHost => _process.StandardOutput.BaseStream;
@@ -95,7 +103,19 @@ public sealed class MacOSAppSandboxWorkerSession : ICodeModeWorkerSession
         }
         catch
         {
-            process.Dispose();
+            try
+            {
+                if (process.Id > 0 && !process.HasExited)
+                {
+                    _ = kill(-process.Id, SigKill);
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit((int)KillTimeout.TotalMilliseconds);
+                }
+            }
+            catch (InvalidOperationException) { }
+            catch (Win32Exception) { }
+            catch (SystemException) { }
+            finally { process.Dispose(); }
             throw;
         }
     }
@@ -164,6 +184,7 @@ public sealed class MacOSAppSandboxWorkerSession : ICodeModeWorkerSession
         }
         finally
         {
+            try { await _physicalFootprintMonitor.DisposeAsync().ConfigureAwait(false); } catch (ObjectDisposedException) { }
             try { _process.StandardOutput.Close(); } catch (IOException) { }
             try { _process.StandardError.Close(); } catch (IOException) { }
             try { await _standardErrorDrain.ConfigureAwait(false); } catch (IOException) { }
