@@ -30,6 +30,8 @@
     <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Maui" />
     <PackageReference Include="CommunityToolkit.Maui" />
     <PackageReference Include="Bluent.UI" />
+    <!-- Bluent.UI 2.1.2 permits WebUtilities 10.0.7; pin the patched standalone package until Bluent raises its minimum dependency. -->
+    <PackageReference Include="Microsoft.AspNetCore.WebUtilities" />
   </ItemGroup>
 
   <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">

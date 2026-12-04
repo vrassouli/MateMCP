@@ -93,6 +93,15 @@ jobs:
         run: dotnet workload install maui --version 10.0.403
       - name: Restore Companion
         run: dotnet restore src/MateMCP.Agent.Companion/MateMCP.Agent.Companion.csproj -r maccatalyst-arm64
+      - name: Audit Companion transitive NuGet packages
+        shell: bash
+        run: |
+          audit="$(dotnet list src/MateMCP.Agent.Companion/MateMCP.Agent.Companion.csproj package --include-transitive --vulnerable)"
+          echo "$audit"
+          if ! echo "$audit" | grep -Fq "has no vulnerable packages"; then
+            echo "Companion NuGet audit reported vulnerable packages." >&2
+            exit 1
+          fi
       - name: Build Mac Catalyst Companion
         run: dotnet build src/MateMCP.Agent.Companion/MateMCP.Agent.Companion.csproj -c Release -f net10.0-maccatalyst -r maccatalyst-arm64 --no-restore
       - name: Publish Agent
@@ -169,6 +178,15 @@ jobs:
         run: dotnet workload install maui-windows --version 10.0.403
       - name: Restore Companion
         run: dotnet restore src/MateMCP.Agent.Companion/MateMCP.Agent.Companion.csproj -r win-x64
+      - name: Audit Companion transitive NuGet packages
+        shell: pwsh
+        run: |
+          $audit = dotnet list src/MateMCP.Agent.Companion/MateMCP.Agent.Companion.csproj package --include-transitive --vulnerable
+          $audit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($audit -match 'has no vulnerable packages')) {
+            throw 'Companion NuGet audit reported vulnerable packages.'
+          }
       - name: Build Windows Companion
         run: dotnet build src/MateMCP.Agent.Companion/MateMCP.Agent.Companion.csproj -c Release -f net10.0-windows10.0.19041.0 -r win-x64 --no-restore
       - name: Build Windows desktop helper
