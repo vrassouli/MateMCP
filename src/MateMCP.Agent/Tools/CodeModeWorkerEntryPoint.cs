@@ -29,6 +29,7 @@ public static class CodeModeWorkerEntryPoint
         {
             try
             {
+                MacOSCodeModeWorkerProcessGroup.JoinOwnProcessGroup();
                 MacOSCodeModeWorkerLimits.Apply();
             }
             catch (Exception ex)

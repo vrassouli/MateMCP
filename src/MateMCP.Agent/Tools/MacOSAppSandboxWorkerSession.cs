@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
@@ -18,6 +20,7 @@ public sealed class MacOSAppSandboxWorkerSession : ICodeModeWorkerSession
     private static readonly TimeSpan CodeSignatureTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan GracefulExitTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan KillTimeout = TimeSpan.FromSeconds(5);
+    private const int SigKill = 9;
 
     private readonly Process _process;
     private readonly Task _standardErrorDrain;
@@ -86,6 +89,8 @@ public sealed class MacOSAppSandboxWorkerSession : ICodeModeWorkerSession
         {
             if (!process.Start())
                 throw new InvalidOperationException("The macOS Code Mode Worker process could not be started.");
+
+            EnsureDedicatedProcessGroup(process);
             return new MacOSAppSandboxWorkerSession(process);
         }
         catch
@@ -97,21 +102,40 @@ public sealed class MacOSAppSandboxWorkerSession : ICodeModeWorkerSession
 
     public async Task KillAsync()
     {
-        if (_process.HasExited)
-            return;
-
-        try
+        if (!_process.HasExited)
         {
-            _process.Kill(entireProcessTree: true);
-        }
-        catch (InvalidOperationException) when (_process.HasExited)
-        {
-            return;
+            // Kill ordinary descendants as a group first, then sweep descendants that
+            // changed groups but remain parented to the Worker. Avoid signaling a stale
+            // process-group ID after the leader has exited and its PID could be reused.
+            _ = kill(-_process.Id, SigKill);
+            try { _process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) when (_process.HasExited) { }
+            catch (Win32Exception) when (_process.HasExited) { }
         }
 
         using var timeout = new CancellationTokenSource(KillTimeout);
         await _process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
     }
+
+    private static void EnsureDedicatedProcessGroup(Process process)
+    {
+        var deadline = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 2);
+        while (Stopwatch.GetTimestamp() < deadline)
+        {
+            if (process.HasExited)
+                throw new InvalidOperationException("The macOS Code Mode Worker exited before establishing its private process group.");
+            if (getpgid(process.Id) == process.Id)
+                return;
+            Thread.Sleep(10);
+        }
+        throw new TimeoutException("The macOS Code Mode Worker did not establish its private process group.");
+    }
+
+    [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "getpgid", SetLastError = true)]
+    private static extern int getpgid(int processId);
+
+    [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "kill", SetLastError = true)]
+    private static extern int kill(int processId, int signal);
 
     public async ValueTask DisposeAsync()
     {
