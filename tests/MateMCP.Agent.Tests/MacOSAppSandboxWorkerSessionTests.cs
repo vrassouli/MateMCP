@@ -20,6 +20,15 @@ public sealed class MacOSAppSandboxWorkerSessionTests
         Assert.Equal(session.ProcessId, getpgid(session.ProcessId));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
+        // RLIMIT_NPROC is process-scoped: the host Agent can still start its own helpers.
+        using var hostChild = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/usr/bin/true")
+        {
+            UseShellExecute = false
+        });
+        Assert.NotNull(hostChild);
+        await hostChild.WaitForExitAsync(timeout.Token);
+        Assert.Equal(0, hostChild.ExitCode);
+
         var result = await new CodeModeWorkerSupervisor().ExecuteAsync(
             session,
             "return 42;",
