@@ -64,6 +64,10 @@ Implemented: the Agent uses a monotonic wall-clock watchdog and cancellation tha
 
 Do not make `/usr/bin/sandbox-exec` or deprecated `sandbox_init()` the production security boundary. Do not add a separate POSIX user, privileged installer, LaunchAgent broker, or App Group as part of this design.
 
+### Public macOS physical-footprint API availability
+
+The public macOS SDK declares task_set_phys_footprint_limit, but a sacrificial ordinary per-user process calling it for mach_task_self() returned KERN_NO_ACCESS. XNU checks proc_check_footprint_priv() before applying the limit. Therefore this API is not available to the current per-user Worker identity despite its public header declaration. Do not add a private entitlement, root helper, SIP change, or other policy bypass to force it; reconsider only if Apple provides a supported authorization path for developer-distributed applications.
+
 ## Failure and lifecycle
 
 Validate caller identity, source size, concurrency admission, and catalog before starting the worker. Establish sandbox and pipes before sending source. Bound every frame and accumulated result. On cancellation, timeout, protocol violation, crash, or host shutdown: cancel host tool calls, notify worker where possible, terminate the complete worker process/job, close pipes, remove temp files, and record a bounded audit outcome. Never reuse a failed worker.
