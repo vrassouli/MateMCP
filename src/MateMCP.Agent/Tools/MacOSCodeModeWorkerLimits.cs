@@ -1,11 +1,13 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace MateMCP.Agent.Tools;
 
 /// <summary>
 /// Applies per-process macOS resource ceilings before the Worker accepts untrusted code.
-/// These limits are inherited by child processes. RLIMIT_NPROC is deliberately not used:
-/// Darwin applies it per real user ID, which could affect the Agent and unrelated apps.
+/// RLIMIT_NPROC is set to one and verified with a real Process.Start probe so the Worker
+/// cannot create child processes that could detach from its process group.
 /// </summary>
 internal static class MacOSCodeModeWorkerLimits
 {
@@ -14,13 +16,17 @@ internal static class MacOSCodeModeWorkerLimits
     private const int RLimitCpu = 0;
     private const int RLimitFileSize = 1;
     private const int RLimitCore = 4;
+    private const int RLimitProcesses = 7;
     private const int RLimitOpenFiles = 8;
 
     private const ulong CpuSoftSeconds = 120;
     private const ulong CpuHardSeconds = 125;
     private const ulong MaxFileSizeBytes = 16 * 1024 * 1024;
     private const ulong MaxOpenFiles = 1024;
+    private const ulong MaxProcesses = 1;
     private const ulong NoCoreDumps = 0;
+    private const int ErrnoOperationNotPermitted = 1;
+    private const int ErrnoTryAgain = 35;
 
     public static void Apply()
     {
@@ -35,10 +41,47 @@ internal static class MacOSCodeModeWorkerLimits
             throw new InvalidOperationException("The Worker managed heap limit is not configured.");
         }
 
+        ApplyLimit(RLimitProcesses, MaxProcesses, MaxProcesses);
+        VerifyChildProcessCreationIsBlocked();
         ApplyLimit(RLimitCpu, CpuSoftSeconds, CpuHardSeconds);
         ApplyLimit(RLimitFileSize, MaxFileSizeBytes, MaxFileSizeBytes);
         ApplyLimit(RLimitOpenFiles, MaxOpenFiles, MaxOpenFiles);
         ApplyLimit(RLimitCore, NoCoreDumps, NoCoreDumps);
+    }
+
+    private static void VerifyChildProcessCreationIsBlocked()
+    {
+        try
+        {
+            using var child = Process.Start(new ProcessStartInfo("/usr/bin/true")
+            {
+                UseShellExecute = false
+            });
+
+            if (child is null)
+                throw new InvalidOperationException("The macOS Worker process-creation probe returned no process.");
+
+            try
+            {
+                if (!child.HasExited)
+                    child.Kill(entireProcessTree: true);
+                child.WaitForExit();
+            }
+            catch (InvalidOperationException) when (child.HasExited)
+            {
+                // The probe child exited before it could be terminated.
+            }
+            catch (Win32Exception) when (child.HasExited)
+            {
+                // The probe child exited before it could be terminated.
+            }
+
+            throw new InvalidOperationException("The macOS Worker can still create child processes despite RLIMIT_NPROC=1.");
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode is ErrnoOperationNotPermitted or ErrnoTryAgain)
+        {
+            // EPERM means the sandbox itself denied execution; EAGAIN confirms RLIMIT_NPROC.
+        }
     }
 
     private static void ApplyLimit(int resource, ulong requestedSoft, ulong requestedHard)

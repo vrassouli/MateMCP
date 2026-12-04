@@ -63,7 +63,7 @@ public sealed class MacOSAppSandboxWorkerSessionTests
     private static extern int kill(int processId, int signal);
 
     [Fact]
-    public async Task Sandboxed_worker_denies_host_filesystem_network_and_exposes_detached_descendant_gap()
+    public async Task Sandboxed_worker_probes_access_and_process_creation_limits()
     {
         if (!OperatingSystem.IsMacOS())
             return;
@@ -136,6 +136,8 @@ public sealed class MacOSAppSandboxWorkerSessionTests
                 #include <sys/socket.h>
                 #include <sys/un.h>
                 #include <sys/wait.h>
+                #include <sys/resource.h>
+                #include <signal.h>
                 #include <netinet/in.h>
                 #include <arpa/inet.h>
                 #include <netdb.h>
@@ -204,9 +206,14 @@ public sealed class MacOSAppSandboxWorkerSessionTests
                     if (sscanf(setsidOutput, "%d;%d;%d", &sessionId, &sessionError, &detachedChild) != 3) return 25;
                     pid_t child = 0; char *const childArgs[] = { "/bin/sleep", "60", NULL };
                     if (posix_spawn(&child, "/bin/sleep", NULL, NULL, childArgs, environ) != 0) return 21;
-                    printf("%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d\n", child, tempError, projectError,
+                    struct rlimit processLimit = { 1, 1 };
+                    if (setrlimit(RLIMIT_NPROC, &processLimit) != 0) return 26;
+                    pid_t blockedChild = 0;
+                    int processSpawnError = posix_spawn(&blockedChild, "/bin/sleep", NULL, NULL, childArgs, environ);
+                    if (processSpawnError == 0) { kill(blockedChild, SIGKILL); waitpid(blockedChild, NULL, 0); }
+                    printf("%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d;%d\n", child, tempError, projectError,
                         dnsResult, tcpError, udpError, unixError, publicTcpError,
-                        sessionId, sessionError, detachedChild);
+                        sessionId, sessionError, detachedChild, processSpawnError);
                     fflush(stdout);
                     for (;;) pause();
                 }
@@ -230,7 +237,7 @@ public sealed class MacOSAppSandboxWorkerSessionTests
             var line = await reader.ReadLineAsync(timeout.Token);
             Assert.NotNull(line);
             var values = line!.Split(';').Select(int.Parse).ToArray();
-            Assert.Equal(11, values.Length);
+            Assert.Equal(12, values.Length);
             var childPid = values[0];
             const int eperm = 1;
             Assert.Equal(eperm, values[1]); // host temp file
@@ -245,6 +252,7 @@ public sealed class MacOSAppSandboxWorkerSessionTests
             var detachedSessionId = values[8];
             Assert.Equal(0, values[9]); // a non-leader child can call setsid inside App Sandbox
             detachedChildPid = values[10];
+            Assert.Equal(35, values[11]); // RLIMIT_NPROC=1 blocks additional process creation with EAGAIN
             Assert.True(detachedSessionId > 0);
             Assert.Equal(detachedSessionId, getpgid(detachedChildPid));
             Assert.Equal(session.ProcessId, getpgid(childPid));

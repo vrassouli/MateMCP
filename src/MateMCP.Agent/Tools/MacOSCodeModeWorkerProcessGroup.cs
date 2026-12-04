@@ -4,9 +4,9 @@ namespace MateMCP.Agent.Tools;
 
 /// <summary>
 /// Gives the macOS Worker a dedicated process group before it accepts untrusted code.
-/// Group termination cleans up ordinary descendants; App Sandbox does not prevent a
-/// non-leader child from calling setsid(), so detached/reparented descendants can escape.
-/// The host also performs a best-effort process-tree sweep.
+/// Group termination cleans up ordinary descendants. App Sandbox alone permits a child
+/// to call setsid(), so RLIMIT_NPROC=1 is applied before untrusted code and verified to
+/// prevent process creation; group and process-tree termination remain defense-in-depth.
 /// </summary>
 internal static class MacOSCodeModeWorkerProcessGroup
 {
