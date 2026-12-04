@@ -7,6 +7,9 @@ on:
     paths:
       - 'src/MateMCP.Agent.Companion/**'
       - 'src/MateMCP.Agent/**'
+      - 'tests/MateMCP.Agent.Tests/**'
+      - 'scripts/macos/**'
+      - 'scripts/sign-notarize-macos-package.sh'
       - 'scripts/bootstrap-macos.sh'
       - 'scripts/build-screen-capture-kit-macos.sh'
       - 'scripts/bootstrap-windows.ps1'
@@ -31,6 +34,9 @@ on:
     paths:
       - 'src/MateMCP.Agent.Companion/**'
       - 'src/MateMCP.Agent/**'
+      - 'tests/MateMCP.Agent.Tests/**'
+      - 'scripts/macos/**'
+      - 'scripts/sign-notarize-macos-package.sh'
       - 'scripts/bootstrap-macos.sh'
       - 'scripts/build-screen-capture-kit-macos.sh'
       - 'scripts/bootstrap-windows.ps1'
@@ -95,12 +101,38 @@ jobs:
         run: dotnet restore src/MateMCP.Agent.Companion/MateMCP.Agent.Companion.csproj -r maccatalyst-arm64
       - name: Build Mac Catalyst Companion
         run: dotnet build src/MateMCP.Agent.Companion/MateMCP.Agent.Companion.csproj -c Release -f net10.0-maccatalyst -r maccatalyst-arm64 --no-restore
+      - name: Build Agent test project
+        run: dotnet build tests/MateMCP.Agent.Tests/MateMCP.Agent.Tests.csproj -c Release
+      - name: Publish isolated Code Mode Worker app bundle for validation
+        shell: bash
+        run: |
+          WORKER_PUBLISH="$RUNNER_TEMP/MateMCP.CodeModeWorker-publish"
+          WORKER_APP="$RUNNER_TEMP/MateMCP.CodeModeWorker.app"
+          dotnet publish src/MateMCP.Agent/MateMCP.Agent.csproj -c Release -r osx-arm64 \
+            --self-contained true -p:AssemblyName=MateMCP.CodeModeWorker -p:UseAppHost=true \
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:NoWarn=IL3000 \
+            -o "$WORKER_PUBLISH"
+          mkdir -p "$WORKER_APP/Contents/MacOS"
+          cp "$WORKER_PUBLISH/MateMCP.CodeModeWorker" "$WORKER_APP/Contents/MacOS/MateMCP.CodeModeWorker"
+          cp scripts/macos/MateMCP.CodeModeWorker.Info.plist "$WORKER_APP/Contents/Info.plist"
+          chmod +x "$WORKER_APP/Contents/MacOS/MateMCP.CodeModeWorker"
+          codesign --force --sign - --options runtime \
+            --entitlements scripts/macos/MateMCP.CodeModeWorker.entitlements "$WORKER_APP"
+          codesign --verify --deep --strict "$WORKER_APP"
+          plutil -lint "$WORKER_APP/Contents/Info.plist" scripts/macos/MateMCP.CodeModeWorker.entitlements
+      - name: Test isolated Code Mode Worker session
+        env:
+          MATEMCP_CODEMODE_WORKER_APP_PATH: ${{ runner.temp }}/MateMCP.CodeModeWorker.app
+        run: dotnet test tests/MateMCP.Agent.Tests/MateMCP.Agent.Tests.csproj -c Release --no-build -- --filter-class MateMCP.Agent.Tests.MacOSAppSandboxWorkerSessionTests
       - name: Publish Agent
         if: github.event_name != 'pull_request'
         run: dotnet publish src/MateMCP.Agent/MateMCP.Agent.csproj -c Release -r osx-arm64 --self-contained true -o package/agent-payload
       - name: Stage ScreenCaptureKit preview helper
         if: github.event_name != 'pull_request'
         run: cp /tmp/MateMCP.ScreenCaptureKitHelper package/agent-payload/MateMCP.ScreenCaptureKitHelper
+      - name: Stage isolated Code Mode Worker app bundle
+        if: github.event_name != 'pull_request'
+        run: cp -R "$RUNNER_TEMP/MateMCP.CodeModeWorker.app" package/agent-payload/
       - name: Publish Mac Catalyst Companion app bundle
         if: github.event_name != 'pull_request'
         run: |
@@ -125,13 +157,14 @@ jobs:
           cp scripts/uninstall-companion-macos.sh package/uninstall-companion-macos.sh
           cp scripts/install-desktop-macos.sh package/install-desktop-macos.sh
           cp scripts/uninstall-desktop-macos.sh package/uninstall-desktop-macos.sh
-          chmod +x package/*.sh package/agent-payload/MateMCP.Agent package/agent-payload/MateMCP.ScreenCaptureKitHelper
+          chmod +x package/*.sh package/agent-payload/MateMCP.Agent package/agent-payload/MateMCP.ScreenCaptureKitHelper package/agent-payload/MateMCP.CodeModeWorker.app/Contents/MacOS/MateMCP.CodeModeWorker
       - name: Smoke test unified macOS installer
         if: github.event_name != 'pull_request'
         run: |
           package/install-desktop-macos.sh --no-start
           test -x "$HOME/.local/share/matemcp/MateMCP.Agent"
           test -x "$HOME/.local/share/matemcp/MateMCP.ScreenCaptureKitHelper"
+          test -x "$HOME/.local/share/matemcp/MateMCP.CodeModeWorker.app/Contents/MacOS/MateMCP.CodeModeWorker"
           test -x "$HOME/.local/share/matemcp/configure-agent-mode-macos.sh"
           test -d "$HOME/Applications/MateMCP Agent Companion.app"
           test -f "$HOME/Library/LaunchAgents/com.matemcp.agent.plist"
@@ -139,6 +172,7 @@ jobs:
           test ! -e "$HOME/Library/LaunchAgents/com.matemcp.agent.companion.plist"
           "$HOME/Library/Application Support/MateMCP/uninstall-desktop-macos.sh"
           test ! -e "$HOME/.local/share/matemcp/MateMCP.Agent"
+          test ! -e "$HOME/.local/share/matemcp/MateMCP.CodeModeWorker.app"
           test ! -e "$HOME/Applications/MateMCP Agent Companion.app"
       - name: Build unified macOS archive
         if: github.event_name != 'pull_request'

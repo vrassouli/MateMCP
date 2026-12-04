@@ -78,6 +78,9 @@ wait_pid_exit "$SYSTEM_PID"
 rm -rf "$TARGET"/*
 cp -R "$SOURCE"/* "$TARGET"/
 chmod +x "$TARGET/MateMCP.Agent"
+if [[ -d "$TARGET/MateMCP.CodeModeWorker.app" ]]; then
+  chmod +x "$TARGET/MateMCP.CodeModeWorker.app/Contents/MacOS/MateMCP.CodeModeWorker"
+fi
 cp "$CONFIGURE_MODE_SOURCE" "$CONFIGURE_MODE"
 chmod +x "$CONFIGURE_MODE"
 

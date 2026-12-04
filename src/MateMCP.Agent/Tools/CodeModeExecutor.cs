@@ -376,14 +376,28 @@ public sealed class CodeModeExecutor(AuditLog audit, IConfiguration configuratio
                 cancellationToken);
         }
 
-        if (!OperatingSystem.IsWindowsVersionAtLeast(6, 2))
+        ICodeModeWorkerSession session;
+        if (OperatingSystem.IsWindowsVersionAtLeast(6, 2))
+        {
+            var workerAssemblyPath = typeof(CodeModeWorkerEntryPoint).Assembly.Location;
+            session = WindowsAppContainerWorkerSession.Start(workerAssemblyPath);
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            if (string.Equals(Environment.UserName, "root", StringComparison.Ordinal))
+            {
+                throw new PlatformNotSupportedException(
+                    "Isolated Code Mode is not enabled for Elevated macOS Agent mode until root-mode sandbox behavior is validated.");
+            }
+
+            var workerBundlePath = Path.Combine(AppContext.BaseDirectory, MacOSAppSandboxWorkerSession.WorkerBundleName);
+            session = MacOSAppSandboxWorkerSession.Start(workerBundlePath);
+        }
+        else
         {
             throw new PlatformNotSupportedException(
-                "The isolated Code Mode worker is currently supported only on Windows. No in-process fallback is permitted when isolation is enabled.");
+                "Isolated Code Mode is supported only on Windows and macOS. No in-process fallback is permitted when isolation is enabled.");
         }
-
-        var workerAssemblyPath = typeof(CodeModeWorkerEntryPoint).Assembly.Location;
-        var session = WindowsAppContainerWorkerSession.Start(workerAssemblyPath);
         return await new CodeModeWorkerSupervisor().ExecuteAsync(
             session,
             source,
