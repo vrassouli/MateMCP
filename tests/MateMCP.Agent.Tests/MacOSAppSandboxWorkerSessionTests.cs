@@ -42,6 +42,40 @@ public sealed class MacOSAppSandboxWorkerSessionTests
     }
 
     [Fact]
+    public async Task Signed_app_sandbox_worker_fails_closed_when_script_memory_limit_is_exceeded()
+    {
+        if (!OperatingSystem.IsMacOS() || string.IsNullOrWhiteSpace(WorkerBundlePath))
+            return;
+
+        var session = MacOSAppSandboxWorkerSession.Start(WorkerBundlePath);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var exception = await Record.ExceptionAsync(() => new CodeModeWorkerSupervisor().ExecuteAsync(
+            session,
+            "const values = []; let value = 'x'; for (let i = 0; i < 30; i++) { value += value; values.push(value); } return values.length;",
+            "[{\"name\":\"project_list\"}]",
+            (_, _, _) => throw new InvalidOperationException("No host tool calls are expected."),
+            (_, _) => throw new InvalidOperationException("No host batch calls are expected."),
+            (_, _) => Task.CompletedTask,
+            timeout.Token));
+
+        Assert.NotNull(exception);
+        Assert.True(
+            exception is CodeModeWorkerException or EndOfStreamException,
+            $"Expected the Worker to fail closed on managed-memory exhaustion, but received {exception.GetType().Name}: {exception.Message}");
+
+        var recoverySession = MacOSAppSandboxWorkerSession.Start(WorkerBundlePath);
+        var recoveryResult = await new CodeModeWorkerSupervisor().ExecuteAsync(
+            recoverySession,
+            "return 42;",
+            "[{\"name\":\"project_list\"}]",
+            (_, _, _) => throw new InvalidOperationException("No host tool calls are expected."),
+            (_, _) => throw new InvalidOperationException("No host batch calls are expected."),
+            (_, _) => Task.CompletedTask,
+            timeout.Token);
+        Assert.Equal("42", recoveryResult);
+    }
+
+    [Fact]
     public async Task Signed_app_sandbox_worker_is_killed_when_the_host_cancels_execution()
     {
         if (!OperatingSystem.IsMacOS() || string.IsNullOrWhiteSpace(WorkerBundlePath))
