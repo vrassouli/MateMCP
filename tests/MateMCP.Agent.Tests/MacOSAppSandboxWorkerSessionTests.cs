@@ -76,10 +76,13 @@ public sealed class MacOSAppSandboxWorkerSessionTests
     }
 
     [Theory]
-    [InlineData(64)]
-    [InlineData(128)]
-    [InlineData(192)]
-    public async Task Physical_footprint_monitor_terminates_a_process_that_exceeds_its_budget(int allocationMegabytes)
+    [InlineData(64, 32)]
+    [InlineData(128, 32)]
+    [InlineData(192, 32)]
+    [InlineData(896, 768)]
+    public async Task Physical_footprint_monitor_terminates_a_process_that_exceeds_its_budget(
+        int allocationMegabytes,
+        int budgetMegabytes)
     {
         if (!OperatingSystem.IsMacOS())
             return;
@@ -104,7 +107,10 @@ public sealed class MacOSAppSandboxWorkerSessionTests
                 const size_t size = megabytes * 1024UL * 1024UL;
                 volatile unsigned char *memory = malloc(size);
                 if (memory == NULL) return 3;
-                for (size_t i = 0; i < size; i += 4096) memory[i] = 1;
+                for (size_t i = 0; i < size; i += 4096) {
+                    memory[i] = 1;
+                    if (i != 0 && (i % (1024UL * 1024UL)) == 0) usleep(1000);
+                }
                 puts("allocated");
                 fflush(stdout);
                 for (;;) pause();
@@ -151,7 +157,9 @@ public sealed class MacOSAppSandboxWorkerSessionTests
             var baseline = MacOSWorkerPhysicalFootprintMonitor.ReadPhysicalFootprintBytes(process.Id);
             Assert.True(baseline > 0);
 
-            var budget = checked(baseline + 32UL * 1024 * 1024);
+            var budget = budgetMegabytes == 768
+                ? MacOSWorkerPhysicalFootprintMonitor.DefaultMaximumFootprintBytes
+                : checked(baseline + (ulong)budgetMegabytes * 1024 * 1024);
             await using var monitor = new MacOSWorkerPhysicalFootprintMonitor(
                 process,
                 budget,
@@ -161,6 +169,12 @@ public sealed class MacOSAppSandboxWorkerSessionTests
                         process.Kill(entireProcessTree: true);
                     await process.WaitForExitAsync(timeout.Token);
                 });
+
+            // Let the periodic monitor take at least one baseline sample before the
+            // native allocation starts. Without this handshake, the test only measures
+            // startup scheduling latency and cannot characterize the sampling interval.
+            while (monitor.SampleCount == 0)
+                await Task.Delay(1, timeout.Token);
 
             await process.StandardInput.WriteLineAsync("allocate");
             await process.StandardInput.FlushAsync(timeout.Token);

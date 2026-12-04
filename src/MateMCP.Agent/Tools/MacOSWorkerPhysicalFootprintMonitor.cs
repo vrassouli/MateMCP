@@ -15,7 +15,7 @@ internal sealed class MacOSWorkerPhysicalFootprintMonitor : IAsyncDisposable
     private const int RUsageInfoV4 = 4;
     private const int RUsageInfoV4Size = 296;
     private const int PhysicalFootprintOffset = 72;
-    private static readonly TimeSpan SamplingInterval = TimeSpan.FromMilliseconds(50);
+    private static readonly TimeSpan SamplingInterval = TimeSpan.FromMilliseconds(10);
 
     private readonly Process _process;
     private readonly Func<Task> _terminateAsync;
