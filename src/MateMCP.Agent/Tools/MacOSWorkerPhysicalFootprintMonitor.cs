@@ -11,7 +11,7 @@ namespace MateMCP.Agent.Tools;
 /// </summary>
 internal sealed class MacOSWorkerPhysicalFootprintMonitor : IAsyncDisposable
 {
-    public const ulong DefaultMaximumFootprintBytes = 768UL * 1024 * 1024;
+    public const ulong DefaultMaximumFootprintBytes = 3UL * 1024 * 1024 * 1024;
     private const int RUsageInfoV4 = 4;
     private const int RUsageInfoV4Size = 296;
     private const int PhysicalFootprintOffset = 72;

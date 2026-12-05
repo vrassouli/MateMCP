@@ -11,7 +11,7 @@ namespace MateMCP.Agent.Tools;
 /// </summary>
 internal static class MacOSCodeModeWorkerLimits
 {
-    public const string GcHeapHardLimitHex = "0x20000000"; // 512 MiB managed GC heap
+    public const string GcHeapHardLimitHex = "0x80000000"; // 2 GiB managed GC heap
 
     private const int RLimitCpu = 0;
     private const int RLimitFileSize = 1;

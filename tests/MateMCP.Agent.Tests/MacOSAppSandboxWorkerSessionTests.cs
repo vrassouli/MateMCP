@@ -79,7 +79,7 @@ public sealed class MacOSAppSandboxWorkerSessionTests
     [InlineData(64, 32)]
     [InlineData(128, 32)]
     [InlineData(192, 32)]
-    [InlineData(896, 768)]
+    [InlineData(3328, 3072)]
     public async Task Physical_footprint_monitor_terminates_a_process_that_exceeds_its_budget(
         int allocationMegabytes,
         int budgetMegabytes)
@@ -157,7 +157,7 @@ public sealed class MacOSAppSandboxWorkerSessionTests
             var baseline = MacOSWorkerPhysicalFootprintMonitor.ReadPhysicalFootprintBytes(process.Id);
             Assert.True(baseline > 0);
 
-            var budget = budgetMegabytes == 768
+            var budget = budgetMegabytes == 3072
                 ? MacOSWorkerPhysicalFootprintMonitor.DefaultMaximumFootprintBytes
                 : checked(baseline + (ulong)budgetMegabytes * 1024 * 1024);
             await using var monitor = new MacOSWorkerPhysicalFootprintMonitor(
