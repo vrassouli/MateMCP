@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -21,6 +22,15 @@ public sealed class BearerTokenMiddleware(RequestDelegate next)
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
         }
+
+        // This identity represents the holder of the local Agent access token, not a
+        // human account or an administrative role. The token authenticates this local
+        // MCP client to the Agent; it must never imply API/Relay user roles.
+        context.User = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, "local-mcp-client"),
+            new Claim(ClaimTypes.Name, "MateMCP local MCP client")
+        ], authenticationType: "MateMCP.LocalBearer"));
 
         await next(context);
     }

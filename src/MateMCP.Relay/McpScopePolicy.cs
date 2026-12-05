@@ -75,6 +75,7 @@ public static class McpScopePolicy
         "ui_expand" or
         "ui_click_at" or
         "ui_scroll_into_view" or
+        "codemode_execute" or
         "browser_open" or
         "browser_click" or
         "browser_fill" or

@@ -13,6 +13,8 @@ using Microsoft.AspNetCore.RateLimiting;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Server;
 
+if (await CodeModeWorkerEntryPoint.TryRunAsync(args)) return;
+
 var builder = WebApplication.CreateBuilder(args);
 var userConfigPath = ConfigurationBootstrap.EnsureUserConfiguration();
 var agentDataDirectory = Path.GetDirectoryName(userConfigPath)!;
@@ -46,6 +48,7 @@ builder.WebHost.ConfigureKestrel(kestrel =>
 builder.Services.AddSingleton(credentialStore);
 builder.Services.AddSingleton(agentLogStore);
 builder.Services.AddSingleton(new LocalAccessCredential(localAccessToken));
+builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton(new EnrollmentStateStore(userConfigPath));
 builder.Services.AddSingleton<DeviceManagementService>();
 builder.Services.AddSingleton<UserSecretStore>();
@@ -55,6 +58,8 @@ builder.Services.AddSingleton<ProjectRegistry>();
 builder.Services.AddSingleton<ProjectConfigurationService>();
 builder.Services.AddSingleton(sp => new SkillMemoryStore(sp.GetRequiredService<ProjectRegistry>(), Path.Combine(Path.GetDirectoryName(userConfigPath)!, "skills-memory.json")));
 builder.Services.AddSingleton<AuditLog>();
+builder.Services.AddSingleton<CodeModeExecutor>();
+builder.Services.AddSingleton<ICodeModeExecutor>(sp => sp.GetRequiredService<CodeModeExecutor>());
 builder.Services.AddSingleton<ApprovalPolicyStore>();
 builder.Services.AddSingleton<AgentAccessModeStore>();
 builder.Services.AddSingleton<CredentialInjectionRateLimiter>();

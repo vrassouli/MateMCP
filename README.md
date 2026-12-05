@@ -213,6 +213,7 @@ Production hostname/TLS routing is documented in [`docs/production-web-deploymen
 | Desktop control | [`docs/desktop-control.md`](docs/desktop-control.md) |
 | macOS semantic actions | [`docs/macos-semantic-actions.md`](docs/macos-semantic-actions.md) |
 | Browser visual QA | [`docs/browser-visual-qa.md`](docs/browser-visual-qa.md) |
+| Native Code Mode | [docs/code-mode.md](docs/code-mode.md) |
 | Attachment transfer | [`docs/attachment-transfer.md`](docs/attachment-transfer.md) |
 | Interactive shell secrets | [`docs/interactive-shell-secrets.md`](docs/interactive-shell-secrets.md) |
 | Credential injection | [`docs/credential-injection.md`](docs/credential-injection.md) |

@@ -19,6 +19,7 @@ public sealed class McpScopePolicyTests
     [InlineData("window_focus")]
     [InlineData("ui_click")]
     [InlineData("browser_open")]
+    [InlineData("codemode_execute")]
     [InlineData("browser_click")]
     public void Host_control_tools_require_shell_scope(string tool)
     {
