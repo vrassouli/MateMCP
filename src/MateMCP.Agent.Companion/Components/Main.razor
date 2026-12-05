@@ -179,6 +179,81 @@
                     </div>
 
                 </Tab>
+                <Tab Text="AI & Code Mode">
+                    @if (CodeModeStatus is null)
+                    {
+                        <div class="panel"><div class="muted">Start the Agent to manage local AI and Code Mode settings.</div></div>
+                    }
+                    else
+                    {
+                        <div class="panel">
+                            <div class="toolbar">
+                                <div>
+                                    <strong>AI tool selection</strong>
+                                    <div class="muted dashboard-card-note">Choose how MateMCP guides compatible AI clients when selecting between Code Mode and individual MCP tools.</div>
+                                </div>
+                            </div>
+                            <div class="field">
+                                <SelectField TValue="int" id="code-mode-selection"
+                                             @bind-Value="SelectedCodeModePreference"
+                                             Label="Tool selection preference">
+                                    <option value="0">Automatic — let the AI decide</option>
+                                    <option value="1">Prefer Code Mode for multi-step work</option>
+                                    <option value="2">Prefer traditional MCP tool calls</option>
+                                </SelectField>
+                            </div>
+                            <div class="muted dashboard-card-note">
+                                This preference is sent to MCP clients in the standard server-instructions handshake. It guides the model but does not force a choice; clients that ignore MCP server instructions may not follow it. The setting is stored on this device only.
+                            </div>
+                            <div class="actions">
+                                <Button Text="Save preference" OnClick="SaveCodeModeSettingsAsync" Disabled="@ChangingCodeMode" />
+                            </div>
+                        </div>
+
+                        <div class="panel">
+                            <div class="toolbar">
+                                <div>
+                                    <strong>Code Mode execution isolation</strong>
+                                    <div class="muted dashboard-card-note">Run the JavaScript workflow in an operating-system-isolated Worker when the platform package supports it.</div>
+                                </div>
+                                <span class="badge @(CodeModeStatus.IsolatedWorkerEnabled && CodeModeStatus.IsolatedWorkerSupported ? "badge-success" : "badge-neutral")">@(CodeModeStatus.IsolatedWorkerEnabled ? (CodeModeStatus.IsolatedWorkerSupported ? "OS-isolated Worker" : "Worker unavailable — fail closed") : "In-process Jint")</span>
+                            </div>
+                            <div class="field">
+                                <Checkbox TValue="bool" id="code-mode-isolation"
+                                          Value="@RequestedCodeModeIsolation"
+                                          ValueChanged="@(value => RequestedCodeModeIsolation = value)"
+                                          Label="Enable OS-isolated Worker"
+                                          Disabled="@(!CodeModeStatus.IsolatedWorkerSupported || CodeModeStatus.IsolationEnvironmentOverride || ChangingCodeMode)" />
+                            </div>
+                            @if (CodeModeStatus.IsolationEnvironmentOverride)
+                            {
+                                <div class="muted dashboard-card-note" role="status">Isolation is controlled by the Agent environment and cannot be changed here. Remove the environment override to manage it from Companion.</div>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(CodeModeStatus.IsolationUnavailableReason))
+                            {
+                                <div class="muted dashboard-card-note" role="status">@CodeModeStatus.IsolationUnavailableReason</div>
+                            }
+                            <div class="muted dashboard-card-note">
+                                Windows uses AppContainer plus Job Objects. macOS uses the packaged App Sandbox Worker. Unsupported platforms and elevated macOS Agent mode cannot enable isolation. In-process Jint is constrained, but it is not an OS sandbox.
+                            </div>
+                            <div class="actions">
+                                <Button Text="Save settings" OnClick="SaveCodeModeSettingsAsync" Disabled="@ChangingCodeMode" />
+                                @if (CodeModeStatus.RestartRequired || (CodeModeSettingsDirty && RequestedCodeModeIsolation != CodeModeStatus.IsolatedWorkerEnabled))
+                                {
+                                    <Button Text="Restart Agent & apply" OnClick="ApplyCodeModeSettingsAsync" Disabled="@(ChangingCodeMode || LifecycleBusy)" />
+                                }
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(CodeModeMessage))
+                            {
+                                <div class="muted dashboard-card-note" role="status">@CodeModeMessage</div>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(CodeModeError))
+                            {
+                                <div class="error" role="alert">@CodeModeError</div>
+                            }
+                        </div>
+                    }
+                </Tab>
                 <Tab Text="Updates">
                     <DesktopUpdatePanel />
                 </Tab>
@@ -492,6 +567,14 @@
     private bool LifecycleBusy { get; set; }
     private string? LifecycleMessage { get; set; }
     private AgentPowerStatus? PowerStatus { get; set; }
+    private CodeModeSettings? CodeModeStatus { get; set; }
+    private int SelectedCodeModePreference { get; set; }
+    private bool RequestedCodeModeIsolation { get; set; }
+    private bool ChangingCodeMode { get; set; }
+    private string? CodeModeMessage { get; set; }
+    private string? CodeModeError { get; set; }
+    private bool CodeModeSettingsDirty => CodeModeStatus is not null &&
+        (SelectedCodeModePreference != CodeModeStatus.ToolSelectionMode || RequestedCodeModeIsolation != CodeModeStatus.IsolatedWorkerEnabled);
     private bool ChangingPower { get; set; }
     private IReadOnlyList<PendingApproval> Approvals { get; set; } = [];
     private IReadOnlyList<UserSecretInfo> Secrets { get; set; } = [];
@@ -607,6 +690,12 @@
         {
             Status = await Api.GetStatusAsync(_disposeCts.Token);
             PowerStatus = await Api.GetPowerStatusAsync(_disposeCts.Token);
+            CodeModeStatus = await Api.GetCodeModeSettingsAsync(_disposeCts.Token);
+            if (CodeModeStatus is not null)
+            {
+                SelectedCodeModePreference = CodeModeStatus.ToolSelectionMode;
+                RequestedCodeModeIsolation = CodeModeStatus.IsolatedWorkerEnabled;
+            }
             Approvals = await Api.GetApprovalsAsync(_disposeCts.Token);
             Secrets = await Api.GetSecretsAsync(_disposeCts.Token);
             ShellSessions = await Api.GetShellSessionsAsync(_disposeCts.Token);
@@ -664,6 +753,9 @@
     {
         Status = null;
         PowerStatus = null;
+        CodeModeStatus = null;
+        CodeModeMessage = null;
+        CodeModeError = null;
         Approvals = [];
         Secrets = [];
         ShellSessions = [];
@@ -726,6 +818,47 @@
     private Task StartAgentAsync() => ChangeAgentStateAsync("Starting Agent…", "Agent started.", AgentProcess.StartAsync);
     private Task StopAgentAsync() => ChangeAgentStateAsync("Stopping Agent…", "Agent stopped.", AgentProcess.StopAsync);
     private Task RestartAgentAsync() => ChangeAgentStateAsync("Restarting Agent…", "Agent restarted.", AgentProcess.RestartAsync);
+
+    private async Task SaveCodeModeSettingsAsync()
+    {
+        if (ChangingCodeMode || CodeModeStatus is null) return;
+        ChangingCodeMode = true;
+        CodeModeError = null;
+        CodeModeMessage = null;
+        try
+        {
+            var savedSettings = await Api.UpdateCodeModeSettingsAsync(
+                new CodeModeSettingsUpdate(SelectedCodeModePreference, RequestedCodeModeIsolation),
+                _disposeCts.Token);
+            if (savedSettings is null) throw new InvalidOperationException("The Agent returned no Code Mode settings.");
+            CodeModeStatus = savedSettings;
+            CodeModeMessage = savedSettings.RestartRequired
+                ? "Isolation saved. Restart the Agent to apply it, then reconnect your AI client."
+                : "Preference saved locally. Reconnect your AI client to receive the updated MCP instructions.";
+        }
+        catch (Exception ex)
+        {
+            CodeModeError = $"Could not save Code Mode settings: {ex.Message}";
+        }
+        finally
+        {
+            ChangingCodeMode = false;
+        }
+    }
+
+    private async Task ApplyCodeModeSettingsAsync()
+    {
+        if (CodeModeSettingsDirty)
+        {
+            await SaveCodeModeSettingsAsync();
+            if (CodeModeSettingsDirty) return;
+        }
+        if (CodeModeStatus?.RestartRequired != true && !AgentRunning) return;
+        await ChangeAgentStateAsync(
+            "Restarting Agent to apply Code Mode settings…",
+            "Code Mode settings applied. Reconnect your AI client to receive the updated MCP instructions.",
+            AgentProcess.RestartAsync);
+    }
 
     private async Task ChangeAgentStateAsync(string progress, string completed, Func<CancellationToken, Task> action)
     {

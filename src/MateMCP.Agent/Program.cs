@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using MateMCP.Agent.Audit;
 using MateMCP.Agent.Configuration;
 using MateMCP.Agent.Desktop;
@@ -50,6 +51,7 @@ builder.Services.AddSingleton(agentLogStore);
 builder.Services.AddSingleton(new LocalAccessCredential(localAccessToken));
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton(new EnrollmentStateStore(userConfigPath));
+builder.Services.AddSingleton(new CodeModeSettingsStore(userConfigPath));
 builder.Services.AddSingleton<DeviceManagementService>();
 builder.Services.AddSingleton<UserSecretStore>();
 builder.Services.AddSingleton<ICredentialStore>(sp => sp.GetRequiredService<UserSecretStore>());
@@ -102,7 +104,16 @@ builder.Services.AddHostedService<BackgroundDesktopUpdateService>(sp => sp.GetRe
 builder.Services.AddHostedService<EnrollmentService>();
 builder.Services.AddHostedService<RelayConnector>();
 builder.Services.AddRateLimiter(o => o.AddFixedWindowLimiter("mcp", limiter => { limiter.PermitLimit = 120; limiter.Window = TimeSpan.FromMinutes(1); limiter.QueueLimit = 0; }));
-builder.Services.AddMcpServer().WithHttpTransport(o => o.SessionMode = HttpServerSessionMode.Stateless).WithToolsFromAssembly();
+builder.Services.AddMcpServer().WithHttpTransport(o =>
+{
+    o.SessionMode = HttpServerSessionMode.Stateless;
+    o.ConfigureSessionOptions = async (httpContext, options, cancellationToken) =>
+    {
+        var settings = httpContext.RequestServices.GetRequiredService<CodeModeSettingsStore>();
+        var current = await settings.GetAsync(cancellationToken);
+        options.ServerInstructions = CodeModeServerInstructions.Build(current.ToolSelectionMode);
+    };
+}).WithToolsFromAssembly();
 
 var app = builder.Build();
 try
@@ -315,6 +326,28 @@ app.MapDelete("/desktop-update/handoff", (HttpContext context, AgentActivityGate
     if (!IsLoopback(context)) return Results.NotFound();
     activity.CancelDrain();
     return Results.Ok(new { status = "released" });
+});
+app.MapGet("/code-mode/settings", async (HttpContext context, CodeModeSettingsStore settings, CancellationToken ct) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    return Results.Ok(await settings.GetAsync(ct));
+});
+app.MapPut("/code-mode/settings", async (CodeModeSettingsUpdate update, HttpContext context, CodeModeSettingsStore settings, AuditLog audit, CancellationToken ct) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    try
+    {
+        var result = await settings.UpdateAsync(update, ct);
+        await audit.WriteAsync("codemode.settings", "Mate:CodeMode", $"toolSelection={result.ToolSelectionMode};isolatedWorkerEnabled={result.IsolatedWorkerEnabled}", ct);
+        return Results.Ok(result);
+    }
+    catch (PlatformNotSupportedException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status400BadRequest); }
+    catch (ArgumentOutOfRangeException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status400BadRequest); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status400BadRequest); }
+    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+    {
+        return Results.Problem("Could not persist Code Mode settings: " + ex.Message, statusCode: StatusCodes.Status500InternalServerError);
+    }
 });
 app.MapGet("/power", async (HttpContext context, AgentPowerInhibitionService power, CancellationToken ct) =>
 {
@@ -541,7 +574,7 @@ static bool IsAddressInUse(Exception exception)
     => exception is Microsoft.AspNetCore.Connections.AddressInUseException
        || (exception.InnerException is not null && IsAddressInUse(exception.InnerException));
 
-static bool IsLoopback(HttpContext context) { var remote = context.Connection.RemoteIpAddress; return remote is not null && IPAddress.IsLoopback(remote); }
+static bool IsLoopback(HttpContext context) => AgentRequestGuards.IsLoopback(context.Connection.RemoteIpAddress);
 
 public sealed record SecretUpdate(string Name, string Value, string? Description, CredentialKind Kind = CredentialKind.Password,
     IReadOnlyCollection<string>? AllowedTools = null);

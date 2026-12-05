@@ -45,6 +45,21 @@ The original method is executed. Project-root/read checks, browser/visual approv
 The Agent registers its annotated tools with WithToolsFromAssembly() and does not add a separate call-tool filter. In the installed MCP SDK version, CallToolFilters are fallback handlers for tool names that are not found in the registered McpServerTool collection; they do not wrap these registered method tools. McpServerTool.InvokeAsync is the SDK argument-binding and method-invocation primitive used here. Code Mode builds a per-execution SDK tool wrapper from the same annotated method and invokes it with the current McpServer, authenticated principal, and scoped services; it does not reuse the same registered tool instance.
 
 The security checks that matter for this first version remain in the original methods and their injected services: project read permissions, browser/visual approvals, and tool-owned audit behavior. The outer Code Mode request also passes through the normal Agent endpoint middleware. If new cross-cutting invocation policy is added later, put it in a reusable service and invoke it from both the registered-tool path and Code Mode; do not make authorization depend only on transport-level hooks.
+## AI client tool-selection preference
+
+The Agent exposes a device-local `Mate:CodeMode:ToolSelectionMode` preference in the Companion **AI & Code Mode** tab. The selected value is published in the standard MCP server-instructions field during the `initialize` handshake:
+
+| Preference | Guidance sent to compatible AI clients |
+| --- | --- |
+| `Automatic` (default) | Use `codemode_execute` for multi-step, dependent, conditional, or parallel workflows within the read/inspect allow-list; use individual tools for simple operations and unsupported capabilities. |
+| `PreferCodeMode` | Prefer Code Mode for supported multi-step read/inspect work; use individual tools for simple or unsupported operations. |
+| `TraditionalMcp` | Prefer individual MCP tool calls; keep Code Mode available when explicitly requested or needed for a bounded composition. |
+
+These instructions are advisory model guidance, not an authorization or enforcement boundary. A client may ignore server instructions or apply its own tool-selection policy; neither preference disables an MCP tool. The value is persisted only in the local Agent configuration, is not synchronized through Relay/cloud, and is delivered to clients on a new MCP initialization handshake. Reconnect the AI client after changing the preference.
+
+## Execution isolation setting
+
+The same Companion tab exposes `Mate:CodeMode:IsolatedWorkerEnabled` independently from tool selection. Windows uses the packaged AppContainer/Job Object Worker. macOS requires the packaged App Sandbox Worker and a non-elevated Agent. Unsupported platforms and missing Worker payloads fail closed; there is no silent fallback to in-process execution when isolation is explicitly enabled. If the Agent environment overrides this key, Companion displays that fact and disables only the isolation toggle; the AI tool-selection preference remains editable, and saving it preserves the underlying isolation value. An unparseable override is shown as a warning and treated as disabled. Changes are persisted atomically and require an Agent restart to affect execution.
 ## JavaScript API
 
 The program is a JavaScript function body. It must finish with return of a JSON-compatible value.
