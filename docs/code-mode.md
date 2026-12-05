@@ -59,7 +59,7 @@ These instructions are advisory model guidance, not an authorization or enforcem
 
 ## Execution isolation setting
 
-The same Companion tab exposes `Mate:CodeMode:IsolatedWorkerEnabled` independently from tool selection. Windows uses the packaged AppContainer/Job Object Worker. macOS requires the packaged App Sandbox Worker and a non-elevated Agent. Unsupported platforms and missing Worker payloads fail closed; there is no silent fallback to in-process execution when isolation is explicitly enabled. If the Agent environment overrides this key, Companion displays that fact and disables the local toggle. Changes are persisted atomically and require an Agent restart to affect execution.
+The same Companion tab exposes `Mate:CodeMode:IsolatedWorkerEnabled` independently from tool selection. Windows uses the packaged AppContainer/Job Object Worker. macOS requires the packaged App Sandbox Worker and a non-elevated Agent. Unsupported platforms and missing Worker payloads fail closed; there is no silent fallback to in-process execution when isolation is explicitly enabled. If the Agent environment overrides this key, Companion displays that fact and disables only the isolation toggle; the AI tool-selection preference remains editable, and saving it preserves the underlying isolation value. An unparseable override is shown as a warning and treated as disabled. Changes are persisted atomically and require an Agent restart to affect execution.
 ## JavaScript API
 
 The program is a JavaScript function body. It must finish with return of a JSON-compatible value.

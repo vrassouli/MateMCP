@@ -35,6 +35,81 @@ public sealed class CodeModeSettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task False_environment_override_locks_isolation_without_blocking_tool_preference_updates()
+    {
+        Directory.CreateDirectory(_root);
+        await File.WriteAllTextAsync(ConfigurationPath, """
+            {
+              "Mate": {
+                "CodeMode": {
+                  "ToolSelectionMode": "Automatic",
+                  "IsolatedWorkerEnabled": true
+                }
+              }
+            }
+            """);
+
+        const string variable = "MATEMCP_Mate__CodeMode__IsolatedWorkerEnabled";
+        var original = Environment.GetEnvironmentVariable(variable);
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, "false");
+            var store = new CodeModeSettingsStore(ConfigurationPath);
+
+            var current = await store.GetAsync();
+            Assert.True(current.IsolationEnvironmentOverride);
+            Assert.False(current.IsolatedWorkerEnabled);
+
+            var saved = await store.UpdateAsync(new CodeModeSettingsUpdate(CodeModeToolSelectionMode.TraditionalMcp, false));
+            Assert.True(saved.IsolationEnvironmentOverride);
+            Assert.False(saved.IsolatedWorkerEnabled);
+            Assert.False(saved.RestartRequired);
+
+            var persisted = JsonNode.Parse(await File.ReadAllTextAsync(ConfigurationPath))!;
+            Assert.Equal("TraditionalMcp", persisted["Mate"]!["CodeMode"]!["ToolSelectionMode"]!.GetValue<string>());
+            Assert.True(persisted["Mate"]!["CodeMode"]!["IsolatedWorkerEnabled"]!.GetValue<bool>());
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                store.UpdateAsync(new CodeModeSettingsUpdate(CodeModeToolSelectionMode.Automatic, true)));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, original);
+        }
+    }
+
+    [Fact]
+    public async Task Invalid_environment_override_is_visible_and_fails_closed()
+    {
+        Directory.CreateDirectory(_root);
+        await File.WriteAllTextAsync(ConfigurationPath, """
+            { "Mate": { "CodeMode": { "IsolatedWorkerEnabled": true } } }
+            """);
+
+        const string variable = "MATEMCP_Mate__CodeMode__IsolatedWorkerEnabled";
+        var original = Environment.GetEnvironmentVariable(variable);
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, "not-a-boolean");
+            var store = new CodeModeSettingsStore(ConfigurationPath);
+
+            var current = await store.GetAsync();
+            Assert.True(current.IsolationEnvironmentOverride);
+            Assert.False(current.IsolatedWorkerEnabled);
+            Assert.Contains("not a valid boolean", current.IsolationUnavailableReason);
+
+            var saved = await store.UpdateAsync(new CodeModeSettingsUpdate(CodeModeToolSelectionMode.PreferCodeMode, false));
+            Assert.True(saved.IsolationEnvironmentOverride);
+            Assert.False(saved.IsolatedWorkerEnabled);
+            Assert.Contains("not a valid boolean", saved.IsolationUnavailableReason);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, original);
+        }
+    }
+
+    [Fact]
     public async Task Rejects_unknown_tool_selection_mode_without_mutating_configuration()
     {
         Directory.CreateDirectory(_root);
@@ -82,5 +157,25 @@ public sealed class CodeModeServerInstructionsTests
         var instructions = CodeModeServerInstructions.Build(CodeModeToolSelectionMode.TraditionalMcp);
         Assert.Contains("Prefer individual traditional MCP tool calls", instructions);
         Assert.Contains("codemode_execute", instructions);
+    }
+}
+
+
+public sealed class AgentRequestGuardsTests
+{
+    [Theory]
+    [InlineData("127.0.0.1", true)]
+    [InlineData("::1", true)]
+    [InlineData("192.0.2.10", false)]
+    [InlineData("2001:db8::10", false)]
+    public void Agent_loopback_guard_rejects_non_loopback_remote_addresses(string address, bool expected)
+    {
+        Assert.Equal(expected, AgentRequestGuards.IsLoopback(System.Net.IPAddress.Parse(address)));
+    }
+
+    [Fact]
+    public void Agent_loopback_guard_rejects_a_missing_remote_address()
+    {
+        Assert.False(AgentRequestGuards.IsLoopback(null));
     }
 }

@@ -574,7 +574,7 @@ static bool IsAddressInUse(Exception exception)
     => exception is Microsoft.AspNetCore.Connections.AddressInUseException
        || (exception.InnerException is not null && IsAddressInUse(exception.InnerException));
 
-static bool IsLoopback(HttpContext context) { var remote = context.Connection.RemoteIpAddress; return remote is not null && IPAddress.IsLoopback(remote); }
+static bool IsLoopback(HttpContext context) => AgentRequestGuards.IsLoopback(context.Connection.RemoteIpAddress);
 
 public sealed record SecretUpdate(string Name, string Value, string? Description, CredentialKind Kind = CredentialKind.Password,
     IReadOnlyCollection<string>? AllowedTools = null);

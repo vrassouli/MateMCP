@@ -229,7 +229,7 @@
                             {
                                 <div class="muted dashboard-card-note" role="status">Isolation is controlled by the Agent environment and cannot be changed here. Remove the environment override to manage it from Companion.</div>
                             }
-                            @if (!CodeModeStatus.IsolatedWorkerSupported && !string.IsNullOrWhiteSpace(CodeModeStatus.IsolationUnavailableReason))
+                            @if (!string.IsNullOrWhiteSpace(CodeModeStatus.IsolationUnavailableReason))
                             {
                                 <div class="muted dashboard-card-note" role="status">@CodeModeStatus.IsolationUnavailableReason</div>
                             }

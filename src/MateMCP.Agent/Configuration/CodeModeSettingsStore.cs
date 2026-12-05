@@ -41,11 +41,14 @@ public sealed class CodeModeSettingsStore(string configurationPath)
                 : CodeModeToolSelectionMode.Automatic;
             var isolation = codeMode?["IsolatedWorkerEnabled"]?.GetValue<bool>() ?? false;
             var environmentOverride = Environment.GetEnvironmentVariable("MATEMCP_Mate__CodeMode__IsolatedWorkerEnabled");
-            var hasEnvironmentOverride = bool.TryParse(environmentOverride, out var overridden);
-            if (hasEnvironmentOverride) isolation = overridden;
+            var hasEnvironmentOverride = environmentOverride is not null;
+            var validEnvironmentOverride = bool.TryParse(environmentOverride, out var overridden);
+            if (hasEnvironmentOverride) isolation = validEnvironmentOverride && overridden;
             var support = GetIsolationSupport();
-            var effectiveSupported = support.Supported || !hasEnvironmentOverride || !isolation;
-            return new CodeModeSettings(selection, isolation, effectiveSupported, support.Reason, IsolationEnvironmentOverride: hasEnvironmentOverride);
+            var unavailableReason = hasEnvironmentOverride && !validEnvironmentOverride
+                ? "The Agent isolation environment override is not a valid boolean; isolation is treated as disabled."
+                : support.Reason;
+            return new CodeModeSettings(selection, isolation, support.Supported, unavailableReason, IsolationEnvironmentOverride: hasEnvironmentOverride);
         }
         finally { _gate.Release(); }
     }
@@ -60,10 +63,17 @@ public sealed class CodeModeSettingsStore(string configurationPath)
         {
             var support = GetIsolationSupport();
             var environmentOverride = Environment.GetEnvironmentVariable("MATEMCP_Mate__CodeMode__IsolatedWorkerEnabled");
-            if (bool.TryParse(environmentOverride, out _))
+            var hasEnvironmentOverride = environmentOverride is not null;
+            var validEnvironmentOverride = bool.TryParse(environmentOverride, out var overridden);
+            var effectiveIsolation = hasEnvironmentOverride && validEnvironmentOverride && overridden;
+            if (hasEnvironmentOverride && update.IsolatedWorkerEnabled != effectiveIsolation)
                 throw new InvalidOperationException("Code Mode isolation is controlled by the Agent environment and cannot be changed from Companion.");
-            if (update.IsolatedWorkerEnabled && !support.Supported)
+            if (!hasEnvironmentOverride && update.IsolatedWorkerEnabled && !support.Supported)
                 throw new PlatformNotSupportedException(support.Reason ?? "OS-isolated Code Mode is not supported on this installation.");
+
+            var overrideReason = hasEnvironmentOverride && !validEnvironmentOverride
+                ? "The Agent isolation environment override is not a valid boolean; isolation is treated as disabled."
+                : support.Reason;
 
             var root = await ReadRootAsync(ct);
             var mate = root["Mate"] as JsonObject;
@@ -80,11 +90,15 @@ public sealed class CodeModeSettingsStore(string configurationPath)
                 mate["CodeMode"] = codeMode;
             }
             codeMode["ToolSelectionMode"] = update.ToolSelectionMode.ToString();
-            codeMode["IsolatedWorkerEnabled"] = update.IsolatedWorkerEnabled;
+            if (!hasEnvironmentOverride)
+                codeMode["IsolatedWorkerEnabled"] = update.IsolatedWorkerEnabled;
 
             await WriteRootAtomicallyAsync(root, ct);
-            return new CodeModeSettings(update.ToolSelectionMode, update.IsolatedWorkerEnabled, support.Supported, support.Reason,
-                RestartRequired: previousIsolation != update.IsolatedWorkerEnabled);
+            return new CodeModeSettings(update.ToolSelectionMode,
+                hasEnvironmentOverride ? effectiveIsolation : update.IsolatedWorkerEnabled,
+                support.Supported, overrideReason,
+                IsolationEnvironmentOverride: hasEnvironmentOverride,
+                RestartRequired: !hasEnvironmentOverride && previousIsolation != update.IsolatedWorkerEnabled);
         }
         finally { _gate.Release(); }
     }
