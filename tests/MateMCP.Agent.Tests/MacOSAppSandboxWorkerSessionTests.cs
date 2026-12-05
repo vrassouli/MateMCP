@@ -109,7 +109,7 @@ public sealed class MacOSAppSandboxWorkerSessionTests
                 if (memory == NULL) return 3;
                 for (size_t i = 0; i < size; i += 4096) {
                     memory[i] = 1;
-                    if (i != 0 && (i % (1024UL * 1024UL)) == 0) usleep(1000);
+                    if (i != 0 && (i % (16UL * 1024UL * 1024UL)) == 0) usleep(1000);
                 }
                 puts("allocated");
                 fflush(stdout);
@@ -152,7 +152,8 @@ public sealed class MacOSAppSandboxWorkerSessionTests
             process = System.Diagnostics.Process.Start(startInfo)
                 ?? throw new InvalidOperationException("Could not start the physical-footprint probe.");
 
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var timeout = new CancellationTokenSource(
+                TimeSpan.FromSeconds(allocationMegabytes > 1024 ? 60 : 20));
             Assert.Equal("ready", await process.StandardOutput.ReadLineAsync(timeout.Token));
             var baseline = MacOSWorkerPhysicalFootprintMonitor.ReadPhysicalFootprintBytes(process.Id);
             Assert.True(baseline > 0);
