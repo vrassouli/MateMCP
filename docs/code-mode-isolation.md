@@ -68,6 +68,30 @@ Do not make `/usr/bin/sandbox-exec` or deprecated `sandbox_init()` the productio
 
 The public macOS SDK declares task_set_phys_footprint_limit, but a sacrificial ordinary per-user process calling it for mach_task_self() returned KERN_NO_ACCESS. XNU checks proc_check_footprint_priv() before applying the limit. Therefore this API is not available to the current per-user Worker identity despite its public header declaration. Do not add a private entitlement, root helper, SIP change, or other policy bypass to force it; reconsider only if Apple provides a supported authorization path for developer-distributed applications.
 
+
+## macOS strict-memory-limit alternatives reviewed — 2026-12-05
+
+The current per-user App-Sandbox Worker has no supported public API that provides a hard, process-wide native-memory ceiling:
+
+- RLIMIT_AS / RLIMIT_RSS are not a reliable physical-footprint cap on Darwin; RLIMIT_DATA likewise does not provide the required guarantee. The Darwin-specific probe report records rejected setrlimit calls and allocations that remain usable beyond the requested limits ([SFEP-0022: Darwin memory governor](https://sailfin.dev/sfep/0022-darwin-memory-governor/); [XNU resource definitions](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/resource.h)).
+- task_set_phys_footprint_limit is unavailable to the ordinary Worker identity, as documented above.
+- User-space allocation interposition such as [memlimit](https://github.com/pingiun/memlimit) was reviewed and is not adopted as the security boundary. It injects a dylib through DYLD_INSERT_LIBRARIES and interposes Mach VM and mmap entry points. Apple's Hardened Runtime requires the explicit **Allow DYLD environment variables** exception for this injection; loading a dylib from another Team ID may also require disabling Library Validation ([Apple entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.allow-dyld-environment-variables), [Library Validation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)). More importantly, this remains allocation-call interception, not kernel accounting of every page fault: large lazy mappings can be allowed and later touched, so it cannot promise a strict cap. Adding those runtime exceptions would weaken the present Hardened Runtime profile without closing the memory-limit gap.
+
+### Supported architectural option for a future strict cap
+
+The viable direction is a dedicated Linux microVM Worker using Apple's Virtualization.framework, with a small guest Linux image and a cgroup-v2 memory limit around the untrusted execution process:
+
+- Apple documents Linux guests on both Apple silicon and Intel Macs and exposes guest RAM through VZVirtualMachineConfiguration.memorySize ([Virtualize Linux on a Mac](https://developer.apple.com/documentation/virtualization/virtualize-linux-on-a-mac), [Creating and Running a Linux VM](https://developer.apple.com/documentation/virtualization/creating-and-running-a-linux-virtual-machine)).
+- The host app must receive Apple's com.apple.security.virtualization entitlement ([Virtualization entitlement](https://developer.apple.com/documentation/virtualization/adding-the-virtualization-entitlement-to-your-project)).
+- Inside the guest, cgroup v2 memory.max is the Linux kernel's hard memory-limit mechanism; when usage cannot be reclaimed, the OOM killer acts inside that cgroup, with the kernel documenting that some circumstances may temporarily exceed the configured value ([Linux cgroup v2 memory controller](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)).
+
+This would be a separate runtime architecture, not a small change to the current Worker: it needs a guest kernel/root filesystem, VM lifecycle and boot handling, bounded host/guest IPC (for example vsock), and packaging/CI coverage on both macOS architectures. It has not been implemented or measured. Apple's container CLI is not used as a drop-in dependency for this design.
+
+### Current disposition
+
+Keep the existing App Sandbox Worker and its 10 ms / 768 MiB parent watchdog as **best-effort containment only**, together with the 512 MiB managed-heap cap and the existing process/CPU/wall-clock controls. Do not add DYLD injection or weaken Library Validation. Keep IsolatedWorkerEnabled off by default and PR #370 Draft while the product threat model still requires a hard native-memory guarantee. A Linux microVM is the candidate for a future version if that guarantee remains mandatory; otherwise it requires an explicit, documented acceptance that native-memory containment is best-effort.
+
+
 ## Failure and lifecycle
 
 Validate caller identity, source size, concurrency admission, and catalog before starting the worker. Establish sandbox and pipes before sending source. Bound every frame and accumulated result. On cancellation, timeout, protocol violation, crash, or host shutdown: cancel host tool calls, notify worker where possible, terminate the complete worker process/job, close pipes, remove temp files, and record a bounded audit outcome. Never reuse a failed worker.

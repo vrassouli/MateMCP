@@ -125,6 +125,22 @@ These are correctness gates, not optional performance wins:
 
 Do not change the Agent access mode, approval policies, or project permissions between paired paths. If the active configuration auto-allows a low-risk operation, record that state and use the same state for both runs.
 
+## Provider-usage instrumentation boundary
+
+MateMCP Agent is the MCP tool server in this comparison. It receives model-issued MCP requests and executes the requested tools; it does not issue the model's completion requests and therefore does not receive the provider's assistant-turn usage object. Agent-side byte counts, internal tool counts, and executor timings cannot be used to reconstruct provider input/output tokens or billed cost.
+
+Provider accounting must be captured at the **model-client / inference-proxy boundary** that sends the prompt and receives the model response. For each model turn, that layer must persist the provider's returned usage metadata alongside the paired trial ID and the exact model request/response. Map provider-specific fields into the result schema without assuming that all providers use identical field names:
+
+- input/prompt tokens;
+- output/completion tokens;
+- cached input tokens, when separately reported;
+- reasoning/thinking tokens, when separately reported;
+- provider-reported monetary cost, only when actually returned or calculable from a documented price schedule that is dated and tied to the exact model/version.
+
+For a local inference server, report the model identifier, quantization, runtime version, hardware, prompt/completion token counts, and measured throughput when the API exposes them. Do not invent a monetary cost for a local model. If the selected client or connector does not expose usage metadata, leave the provider fields null and use the named-tokenizer estimate described above against the exact serialized transcript. Record the client/proxy boundary and capture method in the raw JSONL.
+
+The current connector-path harness does not have access to the calling model's provider usage object. Completing this gap requires a client-side benchmark adapter or an inference proxy that owns both the model requests and the MCP calls; it cannot be solved by adding token counters to CodeModeExecutor alone.
+
 ## Result schema
 
 Store one JSONL record per trial with at least:
