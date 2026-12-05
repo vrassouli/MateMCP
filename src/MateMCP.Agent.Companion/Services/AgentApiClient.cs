@@ -82,6 +82,16 @@ public sealed class AgentApiClient : IDisposable
         return new ComputerUsePreviewFrame(bytes, mimeType);
     }
 
+    public async Task<CodeModeSettings?> GetCodeModeSettingsAsync(CancellationToken ct = default)
+        => await _http.GetFromJsonAsync<CodeModeSettings>("code-mode/settings", Json, ct);
+
+    public async Task<CodeModeSettings?> UpdateCodeModeSettingsAsync(CodeModeSettingsUpdate update, CancellationToken ct = default)
+    {
+        using var response = await _http.PutAsJsonAsync("code-mode/settings", update, Json, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<CodeModeSettings>(Json, ct);
+    }
+
     public async Task<AgentPowerStatus?> GetPowerStatusAsync(CancellationToken ct = default)
         => await _http.GetFromJsonAsync<AgentPowerStatus>("power", Json, ct);
 
@@ -259,3 +269,6 @@ public sealed record ComputerUsePreviewState(
     double? CursorX, double? CursorY, string? LastAction, string CaptureBackend, string? CaptureError,
     DateTimeOffset? UpdatedAt, long Revision);
 public sealed record ComputerUsePreviewFrame(byte[] Bytes, string MimeType);
+
+public sealed record CodeModeSettings(int ToolSelectionMode, bool IsolatedWorkerEnabled, bool IsolatedWorkerSupported, string? IsolationUnavailableReason, bool IsolationEnvironmentOverride = false, bool RestartRequired = false);
+public sealed record CodeModeSettingsUpdate(int ToolSelectionMode, bool IsolatedWorkerEnabled);
