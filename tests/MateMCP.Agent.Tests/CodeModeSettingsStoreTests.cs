@@ -133,34 +133,64 @@ public sealed class CodeModeSettingsStoreTests : IDisposable
 public sealed class CodeModeServerInstructionsTests
 {
     [Fact]
-    public void Automatic_guides_multi_step_selection_and_retains_traditional_tools()
+    public void Automatic_selects_composed_reads_and_explains_when_to_stay_direct()
     {
         var instructions = CodeModeServerInstructions.Build(CodeModeToolSelectionMode.Automatic);
         Assert.Contains("Choose automatically", instructions);
         Assert.Contains("codemode_execute", instructions);
+        Assert.Contains("two or more supported read/inspect calls", instructions);
+        Assert.Contains("deterministic result-based branching", instructions);
+        Assert.Contains("up to four independent parallel reads", instructions);
+        Assert.Contains("model-level reasoning", instructions);
+        Assert.Contains("simple single operation", instructions);
+        Assert.Contains("tools.list()", instructions);
+        Assert.Contains("tools.call()", instructions);
+        Assert.Contains("tools.parallel()", instructions);
+        Assert.Contains("isError", instructions);
         Assert.Contains("traditional MCP tools", instructions);
-        Assert.Contains("does not provide shell execution", instructions);
     }
 
     [Fact]
-    public void PreferCodeMode_only_prefers_supported_read_inspect_workflows()
+    public void PreferCodeMode_biases_supported_compositions_without_overusing_it()
     {
         var instructions = CodeModeServerInstructions.Build(CodeModeToolSelectionMode.PreferCodeMode);
         Assert.Contains("Prefer codemode_execute", instructions);
-        Assert.Contains("read/inspect allow-list", instructions);
-        Assert.Contains("individual MCP tools for a single straightforward operation", instructions);
+        Assert.Contains("two or more supported read/inspect calls", instructions);
+        Assert.Contains("tools.list()", instructions);
+        Assert.Contains("tools.parallel()", instructions);
+        Assert.Contains("up to four independent calls", instructions);
+        Assert.Contains("model-level reasoning", instructions);
+        Assert.Contains("one simple operation", instructions);
     }
 
     [Fact]
-    public void Traditional_mode_prefers_individual_tools_without_disabling_code_mode()
+    public void Traditional_mode_prefers_direct_calls_but_preserves_bounded_code_mode()
     {
         var instructions = CodeModeServerInstructions.Build(CodeModeToolSelectionMode.TraditionalMcp);
-        Assert.Contains("Prefer individual traditional MCP tool calls", instructions);
+        Assert.Contains("Prefer direct traditional MCP calls", instructions);
+        Assert.Contains("only when the user explicitly requests it", instructions);
+        Assert.Contains("bounded supported composition", instructions);
+        Assert.Contains("model-level reasoning between steps", instructions);
         Assert.Contains("codemode_execute", instructions);
     }
+
+    [Theory]
+    [InlineData(CodeModeToolSelectionMode.Automatic)]
+    [InlineData(CodeModeToolSelectionMode.PreferCodeMode)]
+    [InlineData(CodeModeToolSelectionMode.TraditionalMcp)]
+    public void Every_preference_preserves_capability_and_security_boundaries(CodeModeToolSelectionMode mode)
+    {
+        var instructions = CodeModeServerInstructions.Build(mode);
+        Assert.Contains("read/inspect tools", instructions);
+        Assert.Contains("cannot run shell commands", instructions);
+        Assert.Contains("write files or project settings", instructions);
+        Assert.Contains("manage secrets", instructions);
+        Assert.Contains("click/fill browser controls", instructions);
+        Assert.Contains("desktop input", instructions);
+        Assert.Contains("Use traditional MCP tools for every unsupported capability", instructions);
+        Assert.Contains("Permissions and approvals still apply", instructions);
+    }
 }
-
-
 public sealed class AgentRequestGuardsTests
 {
     [Theory]

@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Reflection;
 using System.Security.Claims;
 using System.Threading.Channels;
 using MateMCP.Agent.Tools;
@@ -11,6 +13,23 @@ namespace MateMCP.Agent.Tests;
 
 public sealed class CodeModeToolsTests
 {
+
+    [Fact]
+    public void Tool_description_teaches_selection_and_repeats_unsupported_boundaries()
+    {
+        var method = typeof(CodeModeTools).GetMethod(nameof(CodeModeTools.Execute))!;
+        var description = method.GetCustomAttribute<DescriptionAttribute>()?.Description;
+
+        Assert.NotNull(description);
+        Assert.Contains("two or more supported read/inspect operations", description);
+        Assert.Contains("tools.list()", description);
+        Assert.Contains("tools.call()", description);
+        Assert.Contains("tools.parallel()", description);
+        Assert.Contains("model reasoning before selecting the next action", description);
+        Assert.Contains("No shell, file/project writes, secrets, browser click/fill, or desktop input APIs", description);
+        Assert.Contains("traditional MCP tools", description);
+    }
+
     [Fact]
     public async Task Execute_passes_the_original_mcp_request_service_provider_to_executor()
     {
