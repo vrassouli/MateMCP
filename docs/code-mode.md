@@ -47,16 +47,98 @@ The Agent registers its annotated tools with WithToolsFromAssembly() and does no
 The security checks that matter for this first version remain in the original methods and their injected services: project read permissions, browser/visual approvals, and tool-owned audit behavior. The outer Code Mode request also passes through the normal Agent endpoint middleware. If new cross-cutting invocation policy is added later, put it in a reusable service and invoke it from both the registered-tool path and Code Mode; do not make authorization depend only on transport-level hooks.
 ## AI client tool-selection preference
 
-The Agent exposes a device-local `Mate:CodeMode:ToolSelectionMode` preference in the Companion **AI & Code Mode** tab. The selected value is published in the standard MCP server-instructions field during the `initialize` handshake:
+The Agent exposes a device-local `Mate:CodeMode:ToolSelectionMode` preference in the Companion **AI & Code Mode** tab. The selected value is published in the standard MCP server-instructions field during the `initialize` handshake. The instructions are advisory model guidance, not an authorization or enforcement boundary.
 
-| Preference | Guidance sent to compatible AI clients |
+| Preference | Model selection policy |
 | --- | --- |
-| `Automatic` (default) | Use `codemode_execute` for multi-step, dependent, conditional, or parallel workflows within the read/inspect allow-list; use individual tools for simple operations and unsupported capabilities. |
-| `PreferCodeMode` | Prefer Code Mode for supported multi-step read/inspect work; use individual tools for simple or unsupported operations. |
-| `TraditionalMcp` | Prefer individual MCP tool calls; keep Code Mode available when explicitly requested or needed for a bounded composition. |
+| Automatic (default) | Choose Code Mode when two or more supported read/inspect calls benefit from bounded composition, deterministic branching, parallel reads, or compact aggregation. Prefer direct MCP calls for a simple single operation, unsupported capabilities, or a step that needs model-level reasoning before the next action. |
+| PreferCodeMode | Bias toward Code Mode for supported multi-call read/inspect workflows, but retain the same single-call, unsupported-capability, and model-reasoning exceptions. |
+| TraditionalMcp | Prefer direct traditional MCP calls. Use Code Mode only when explicitly requested or when a bounded composition clearly avoids excessive separate calls. |
 
-These instructions are advisory model guidance, not an authorization or enforcement boundary. A client may ignore server instructions or apply its own tool-selection policy; neither preference disables an MCP tool. The value is persisted only in the local Agent configuration, is not synchronized through Relay/cloud, and is delivered to clients on a new MCP initialization handshake. Reconnect the AI client after changing the preference.
+The preference is persisted only in the local Agent configuration; it is not synchronized through Relay or cloud settings. Instructions are delivered on a new MCP initialization handshake, so reconnect the AI client after changing the preference. A client may ignore server instructions or apply its own tool-selection policy; neither preference disables an MCP tool.
 
+## AI tool-selection playbook
+
+### Why Code Mode exists
+
+`codemode_execute` lets the model package a bounded read/inspect workflow into one MCP call. The Agent performs the internal tool calls, so the model does not need a separate round-trip for every small step. The JavaScript program can make deterministic decisions from structured tool results, run independent calls concurrently, filter or compare returned data, and expose only a compact final result. Intermediate content is not automatically copied into the final response; use `tools.include(callId)` only when selected text or image content must be returned.
+
+### Choose the invocation path
+
+| Task shape | Recommended path | Reason |
+| --- | --- | --- |
+| Read one file, list one folder, or take one screenshot | Direct MCP tool | One call is already simple; Code Mode adds no useful composition. |
+| Discover a project, inspect several paths, and summarize metadata | Code Mode | Several supported calls can be composed without additional model round-trips. |
+| Inspect independent files or viewports | Code Mode with `tools.parallel()` | Runs up to four independent calls concurrently, in input order. |
+| Use a structured result to decide deterministically whether or which supported read to perform next | Code Mode | Branching can happen inside the bounded program. |
+| Filter, compare, count, or summarize results returned by supported tools | Code Mode | JavaScript can reduce intermediate data and return only relevant information. |
+| The next action depends on semantic interpretation or judgment by the model | Direct MCP, or split the workflow | A Code Mode program cannot pause for the model to reason between internal calls. |
+| Write files, change project registration/settings, or run shell commands | Traditional MCP tools | These capabilities are intentionally not in the Code Mode allow-list. |
+| Click/fill browser controls or operate the desktop | Traditional MCP tools | Code Mode supports browser navigation/observation and visual QA, not interaction or desktop input. |
+| Manage or inject a secret | Traditional MCP tools | Secret operations are deliberately excluded from Code Mode. |
+
+For a mixed request, separate the work: use Code Mode only for a useful bounded read/inspect portion, then call the appropriate traditional tool for each unsupported action. Never try to smuggle a write, shell command, secret, browser interaction, or desktop action through Code Mode.
+
+### Composition rules
+
+1. Call `tools.list()` first when the exact allow-list or an input schema is not already known. Do not guess tool names or arguments.
+2. Use `tools.call(name, arguments)` for sequential or conditional operations. The bridge is synchronous: do not use `await`, `Promise.all`, or assume top-level-`await` support.
+3. Use tools.parallel([...]) only for independent operations that do not depend on one another; each batch is limited to four calls.
+4. Check `isError` after every call. Do not use a failed result as valid input to the next stage; return a clear bounded error or take a deterministic fallback where appropriate.
+5. Keep the workflow bounded. Avoid broad recursive inspection or fetching content that is not needed to answer the request.
+6. Return compact structured output. Include raw text or images only when the model genuinely needs them; do not echo every intermediate result.
+
+### Examples
+
+**Parallel metadata inspection**
+
+~~~javascript
+const available = tools.list();
+if (!available.some(tool => tool.name === "filesystem_stat")) {
+  return { supported: false, reason: "filesystem_stat is not available" };
+}
+
+const results = tools.parallel([
+  { name: "filesystem_stat", arguments: { project: "MateMCP", path: "src/MateMCP.Agent/Program.cs" } },
+  { name: "filesystem_stat", arguments: { project: "MateMCP", path: "src/MateMCP.Agent/Tools/CodeModeTools.cs" } }
+]);
+
+return results.map(result => ({
+  tool: result.name,
+  ok: !result.isError,
+  detail: result.text.slice(0, 1200)
+}));
+~~~
+
+**Sequential workflow with an explicit failure branch**
+
+~~~javascript
+const listing = tools.call("filesystem_list", {
+  project: "MateMCP",
+  path: "src/MateMCP.Agent"
+});
+
+if (listing.isError) {
+  return { completed: false, stage: "filesystem_list", error: listing.text };
+}
+
+const entryPoint = tools.call("filesystem_stat", {
+  project: "MateMCP",
+  path: "src/MateMCP.Agent/Program.cs"
+});
+
+if (entryPoint.isError) {
+  return { completed: false, stage: "filesystem_stat", error: entryPoint.text };
+}
+
+return {
+  completed: true,
+  directory: listing.text.slice(0, 3000),
+  entryPoint: entryPoint.text
+};
+~~~
+
+The examples are illustrative: use the actual project name, available tools, and schemas returned by the connected Agent. Do not invoke tools.parallel() for dependent operations; use tools.call() sequentially when one result determines the next call.
 ## Execution isolation setting
 
 The same Companion tab exposes `Mate:CodeMode:IsolatedWorkerEnabled` independently from tool selection. Windows uses the packaged AppContainer/Job Object Worker. macOS requires the packaged App Sandbox Worker and a non-elevated Agent. Unsupported platforms and missing Worker payloads fail closed; there is no silent fallback to in-process execution when isolation is explicitly enabled. If the Agent environment overrides this key, Companion displays that fact and disables only the isolation toggle; the AI tool-selection preference remains editable, and saving it preserves the underlying isolation value. An unparseable override is shown as a warning and treated as disabled. Changes are persisted atomically and require an Agent restart to affect execution.
