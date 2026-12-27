@@ -5,7 +5,8 @@ using Microsoft.Extensions.Options;
 namespace MateMCP.Relay;
 
 public sealed record RelayRuntimeLimitValues(int MaxConcurrentRequests, int MaxPendingRequests, int RequestsPerMinute, int MaxShellSessions);
-public sealed record RelayAgentRuntimeLimits(RelayRuntimeLimitValues Agent, RelayRuntimeLimitValues ClientDefaults, Dictionary<string, RelayRuntimeLimitValues> Clients);
+public sealed record RelayOperationalLimits(int MaxMcpRequestBytes = 4194304, int RelayRequestTimeoutSeconds = 120, int AgentReconnectGraceSeconds = 20);
+public sealed record RelayAgentRuntimeLimits(RelayRuntimeLimitValues Agent, RelayRuntimeLimitValues ClientDefaults, Dictionary<string, RelayRuntimeLimitValues> Clients, RelayOperationalLimits? Operational = null);
 public sealed record RelayRuntimeLimitsSnapshot(long Version, RelayAgentRuntimeLimits Defaults, Dictionary<string, RelayAgentRuntimeLimits> Agents);
 
 public sealed class RelayRuntimeLimitsSyncService(

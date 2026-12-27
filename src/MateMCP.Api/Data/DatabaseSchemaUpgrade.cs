@@ -387,6 +387,45 @@ public static class DatabaseSchemaUpgrade
                     ON "AgentRuntimeClients" ("AgentDeviceId", "ClientKey");
                 """,
                 cancellationToken);
+            var connection = db.Database.GetDbConnection();
+            var shouldClose = connection.State != ConnectionState.Open;
+            if (shouldClose) await db.Database.OpenConnectionAsync(cancellationToken);
+            try
+            {
+                var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                await using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = "PRAGMA table_info('AgentRuntimeLimitPolicies');";
+                    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                    while (await reader.ReadAsync(cancellationToken)) existing.Add(reader.GetString(1));
+                }
+                if (!existing.Contains("ShellIdleTimeoutSeconds"))
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE AgentRuntimeLimitPolicies ADD COLUMN ShellIdleTimeoutSeconds INTEGER NULL;", cancellationToken);
+                if (!existing.Contains("ShellMaxLifetimeSeconds"))
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE AgentRuntimeLimitPolicies ADD COLUMN ShellMaxLifetimeSeconds INTEGER NULL;", cancellationToken);
+                if (!existing.Contains("ShellMaxOutputChars"))
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE AgentRuntimeLimitPolicies ADD COLUMN ShellMaxOutputChars INTEGER NULL;", cancellationToken);
+                if (!existing.Contains("ShellMaxInputChars"))
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE AgentRuntimeLimitPolicies ADD COLUMN ShellMaxInputChars INTEGER NULL;", cancellationToken);
+                if (!existing.Contains("InteractiveLeaseIdleSeconds"))
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE AgentRuntimeLimitPolicies ADD COLUMN InteractiveLeaseIdleSeconds INTEGER NULL;", cancellationToken);
+                if (!existing.Contains("MaxMcpRequestBytes"))
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE AgentRuntimeLimitPolicies ADD COLUMN MaxMcpRequestBytes INTEGER NULL;", cancellationToken);
+                if (!existing.Contains("RelayRequestTimeoutSeconds"))
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE AgentRuntimeLimitPolicies ADD COLUMN RelayRequestTimeoutSeconds INTEGER NULL;", cancellationToken);
+                if (!existing.Contains("AgentReconnectGraceSeconds"))
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE AgentRuntimeLimitPolicies ADD COLUMN AgentReconnectGraceSeconds INTEGER NULL;", cancellationToken);
+                if (!existing.Contains("MaxCodeModeExecutions"))
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE AgentRuntimeLimitPolicies ADD COLUMN MaxCodeModeExecutions INTEGER NULL;", cancellationToken);
+                if (!existing.Contains("MaxCodeModeParallelCalls"))
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE AgentRuntimeLimitPolicies ADD COLUMN MaxCodeModeParallelCalls INTEGER NULL;", cancellationToken);
+                if (!existing.Contains("CodeModeTimeoutSeconds"))
+                    await db.Database.ExecuteSqlRawAsync("ALTER TABLE AgentRuntimeLimitPolicies ADD COLUMN CodeModeTimeoutSeconds INTEGER NULL;", cancellationToken);
+            }
+            finally
+            {
+                if (shouldClose) await db.Database.CloseConnectionAsync();
+            }
             return;
         }
 
@@ -431,6 +470,28 @@ public static class DatabaseSchemaUpgrade
                 )
                     CREATE INDEX [IX_AgentRuntimeLimitPolicies_AgentDeviceId]
                         ON [AgentRuntimeLimitPolicies] ([AgentDeviceId]);
+                IF COL_LENGTH(N'AgentRuntimeLimitPolicies', N'ShellIdleTimeoutSeconds') IS NULL
+                    ALTER TABLE [AgentRuntimeLimitPolicies] ADD [ShellIdleTimeoutSeconds] int NULL;
+                IF COL_LENGTH(N'AgentRuntimeLimitPolicies', N'ShellMaxLifetimeSeconds') IS NULL
+                    ALTER TABLE [AgentRuntimeLimitPolicies] ADD [ShellMaxLifetimeSeconds] int NULL;
+                IF COL_LENGTH(N'AgentRuntimeLimitPolicies', N'ShellMaxOutputChars') IS NULL
+                    ALTER TABLE [AgentRuntimeLimitPolicies] ADD [ShellMaxOutputChars] int NULL;
+                IF COL_LENGTH(N'AgentRuntimeLimitPolicies', N'ShellMaxInputChars') IS NULL
+                    ALTER TABLE [AgentRuntimeLimitPolicies] ADD [ShellMaxInputChars] int NULL;
+                IF COL_LENGTH(N'AgentRuntimeLimitPolicies', N'InteractiveLeaseIdleSeconds') IS NULL
+                    ALTER TABLE [AgentRuntimeLimitPolicies] ADD [InteractiveLeaseIdleSeconds] int NULL;
+                IF COL_LENGTH(N'AgentRuntimeLimitPolicies', N'MaxMcpRequestBytes') IS NULL
+                    ALTER TABLE [AgentRuntimeLimitPolicies] ADD [MaxMcpRequestBytes] int NULL;
+                IF COL_LENGTH(N'AgentRuntimeLimitPolicies', N'RelayRequestTimeoutSeconds') IS NULL
+                    ALTER TABLE [AgentRuntimeLimitPolicies] ADD [RelayRequestTimeoutSeconds] int NULL;
+                IF COL_LENGTH(N'AgentRuntimeLimitPolicies', N'AgentReconnectGraceSeconds') IS NULL
+                    ALTER TABLE [AgentRuntimeLimitPolicies] ADD [AgentReconnectGraceSeconds] int NULL;
+                IF COL_LENGTH(N'AgentRuntimeLimitPolicies', N'MaxCodeModeExecutions') IS NULL
+                    ALTER TABLE [AgentRuntimeLimitPolicies] ADD [MaxCodeModeExecutions] int NULL;
+                IF COL_LENGTH(N'AgentRuntimeLimitPolicies', N'MaxCodeModeParallelCalls') IS NULL
+                    ALTER TABLE [AgentRuntimeLimitPolicies] ADD [MaxCodeModeParallelCalls] int NULL;
+                IF COL_LENGTH(N'AgentRuntimeLimitPolicies', N'CodeModeTimeoutSeconds') IS NULL
+                    ALTER TABLE [AgentRuntimeLimitPolicies] ADD [CodeModeTimeoutSeconds] int NULL;
                 IF OBJECT_ID(N'[AgentRuntimeClients]', N'U') IS NULL
                 BEGIN
                     CREATE TABLE [AgentRuntimeClients] (

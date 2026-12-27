@@ -31,7 +31,7 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
             MaxInputChars = Math.Clamp(configured.MaxInputChars, 1, 262_144)
         };
         _runtimeLimits = runtimeLimits;
-        var cleanupPeriod = TimeSpan.FromSeconds(Math.Clamp(_settings.IdleTimeoutSeconds / 2, 1, 60));
+        var cleanupPeriod = TimeSpan.FromSeconds(1);
         _cleanupTimer = new Timer(_ => CleanupExpired(), null, cleanupPeriod, cleanupPeriod);
     }
 
@@ -55,8 +55,12 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
             ThrowIfDisposed();
             var id = Guid.NewGuid().ToString("N");
             connection = await PtyProvider.SpawnAsync(CreateOptions(id, command, workingDirectory), ct);
+            var operational = _runtimeLimits?.Current.Operational;
             var session = new ShellSession(id, command, workingDirectory, connection,
-                _settings.MaxOutputChars, _settings.MaxInputChars, owner, admissionClientKey);
+                operational?.ShellMaxOutputChars ?? _settings.MaxOutputChars,
+                operational?.ShellMaxInputChars ?? _settings.MaxInputChars, owner, admissionClientKey,
+                operational?.ShellIdleTimeoutSeconds ?? _settings.IdleTimeoutSeconds,
+                operational?.ShellMaxLifetimeSeconds ?? _settings.MaxLifetimeSeconds);
 
             lock (_admissionGate)
             {
@@ -201,11 +205,11 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
     {
         if (Volatile.Read(ref _disposed) != 0) return;
         var now = DateTimeOffset.UtcNow;
-        var idleCutoff = now.AddSeconds(-_settings.IdleTimeoutSeconds);
-        var lifetimeCutoff = now.AddSeconds(-_settings.MaxLifetimeSeconds);
+
+
         foreach (var pair in _sessions)
         {
-            if (pair.Value.LastTouched >= idleCutoff && pair.Value.CreatedAt >= lifetimeCutoff) continue;
+            if (now - pair.Value.LastTouched <= TimeSpan.FromSeconds(pair.Value.IdleTimeoutSeconds) && now - pair.Value.CreatedAt <= TimeSpan.FromSeconds(pair.Value.MaxLifetimeSeconds)) continue;
             if (!_sessions.TryRemove(pair.Key, out var removed)) continue;
             removed.Dispose();
 
@@ -288,7 +292,7 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
         private bool _exited;
         private int? _exitCode;
 
-        public ShellSession(string id, string command, string workingDirectory, IPtyConnection connection, int maxOutputChars, int maxInputChars, AgentRequestContext? owner, string admissionClientKey)
+        public ShellSession(string id, string command, string workingDirectory, IPtyConnection connection, int maxOutputChars, int maxInputChars, AgentRequestContext? owner, string admissionClientKey, int idleTimeoutSeconds, int maxLifetimeSeconds)
         {
             Id = id;
             Command = command;
@@ -297,6 +301,8 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
             _maxOutputChars = maxOutputChars;
             _maxInputChars = maxInputChars;
             AdmissionClientKey = admissionClientKey;
+            IdleTimeoutSeconds = idleTimeoutSeconds;
+            MaxLifetimeSeconds = maxLifetimeSeconds;
             OwnerClientKey = owner?.ClientKey;
             OwnerClientName = owner?.ClientName;
             OwnerSessionId = owner?.SessionId;
@@ -318,6 +324,8 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
         public string Command { get; }
         public string WorkingDirectory { get; }
         public string AdmissionClientKey { get; }
+        public int IdleTimeoutSeconds { get; }
+        public int MaxLifetimeSeconds { get; }
         public string? OwnerClientKey { get; }
         public string? OwnerClientName { get; }
         public string? OwnerSessionId { get; }

@@ -1528,7 +1528,11 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
             ["maxConcurrentRequestsPerClient"] = "10",
             ["maxPendingRequestsPerClient"] = "48",
             ["requestsPerMinutePerClient"] = "240",
-            ["maxShellSessionsPerClient"] = "5"
+            ["maxShellSessionsPerClient"] = "5",
+            ["shellIdleTimeoutSeconds"] = "1800",
+            ["maxMcpRequestBytes"] = "262144",
+            ["relayRequestTimeoutSeconds"] = "240",
+            ["maxCodeModeExecutions"] = "1"
         });
         Assert.Equal(HttpStatusCode.Redirect, saved.StatusCode);
 
@@ -1539,6 +1543,10 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
         Assert.Equal(96, policy.MaxPendingRequests);
         Assert.Equal(600, policy.RequestsPerMinute);
         Assert.Equal(10, policy.MaxConcurrentRequestsPerClient);
+        Assert.Equal(1800, policy.ShellIdleTimeoutSeconds);
+        Assert.Equal(262144, policy.MaxMcpRequestBytes);
+        Assert.Equal(240, policy.RelayRequestTimeoutSeconds);
+        Assert.Equal(1, policy.MaxCodeModeExecutions);
         var limitAudit = await verifyDb.AuditEvents.AsNoTracking()
             .Where(x => x.EventType == "admin.runtime_limits.updated")
             .OrderByDescending(x => x.Id).FirstAsync();
@@ -1590,6 +1598,10 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
         Assert.Equal(1, clientPolicy.MaxShellSessions);
         Assert.True(await verifyDb.AuditEvents.AnyAsync(x =>
             x.UserId == _adminId && x.EventType == "admin.runtime_limits.updated" && x.Detail.Contains("scope=client")));
+        using var reset = await PostPortalFormAsync(adminClient, "/admin/limits/system/reset", "/admin/limits", new Dictionary<string, string>());
+        Assert.Equal(HttpStatusCode.Redirect, reset.StatusCode);
+        Assert.False(await verifyDb.AgentRuntimeLimitPolicies.AsNoTracking().AnyAsync(x => x.ScopeKey == "system"));
+        Assert.True(await verifyDb.AgentRuntimeLimitPolicies.AsNoTracking().AnyAsync(x => x.AgentDeviceId == agentDeviceId && x.ClientKey == clientKey));
     }
     [Fact]
     public async Task Administrative_mutations_reject_missing_antiforgery_token()

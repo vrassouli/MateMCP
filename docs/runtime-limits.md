@@ -10,7 +10,7 @@ Effective values use this precedence:
 2. Agent override.
 3. System default.
 
-A blank Agent/client override inherits the next level. System defaults require all eight values.
+A blank Agent/client override inherits the next level. System defaults require the eight base fairness values; blank operational settings fall back to built-in defaults. Resetting system policy restores built-in defaults and retains Agent/client overrides.
 
 | Limit | System default | Per-client default | Allowed range |
 |---|---:|---:|---:|
@@ -30,6 +30,28 @@ The pending-request limit is enforced by Relay. Concurrency, request-rate, and s
 - Shell sessions: InteractiveShellSessionManager reserves Agent and client capacity before spawning PTY/ConPTY. Reservations are released on success or failure; closing/expiry frees the active slot.
 
 Browser automation and native Computer Use remain a single shared resource protected by the exclusive lease. They do not receive configurable concurrency greater than one.
+
+## Operational resource limits
+
+These settings have system and per-Agent scope (Agent override, then system, then built-in default). They do not introduce separate per-client Code Mode quotas; the existing request and shell fairness gates still apply.
+
+| Setting | Default | Allowed range |
+|---|---:|---:|
+| Shell idle timeout (seconds) | 600 | 1–86400 |
+| Shell lifetime (seconds) | 3600 | 1–604800 |
+| Shell output buffer (characters) | 500000 | 4096–2000000 |
+| Shell input (characters) | 65536 | 1–262144 |
+| Interactive lease idle (seconds) | 300 | 60–1800 |
+| MCP request body (bytes) | 4194304 | 65536–4194304 |
+| Relay request timeout (seconds) | 120 | 1–600 |
+| Agent reconnect grace (seconds) | 20 | 0–300 |
+| Concurrent Code Mode executions | 2 | 1–2 |
+| Parallel Code Mode calls per batch | 4 | 1–4 |
+| Code Mode timeout (seconds) | 90 | 1–90 |
+
+Shell sessions and interactive leases capture their settings at creation. An in-flight interactive request pins its owner lease until the request completes, including when the configured idle timeout elapses; explicit release cannot transfer ownership while another owner request is active. Local Stop remains authoritative. New Relay requests and disconnections capture the updated timeout/grace settings. Code Mode admission resizes without cancelling existing executions, and new executions capture batch/timeout settings. Both isolated and in-process execution paths share the Agent gate.
+
+MCP body limits apply to new requests; Relay bounds streamed request bodies before buffering the full payload. Effective body limits cannot exceed existing local transport ceilings. The Code Mode sandbox, worker resource limits, protocol frame ceilings, credential/approval security and exclusive interactive ownership are not weakened by this policy.
 
 ## Administration and propagation
 
@@ -63,4 +85,4 @@ dotnet test tests/MateMCP.Relay.Tests/MateMCP.Relay.Tests.csproj --no-restore
 dotnet test tests/MateMCP.Api.Tests/MateMCP.Api.Tests.csproj --no-restore
 ~~~
 
-The tests cover policy precedence and validation, SQLite schema upgrade, authenticated snapshot endpoints, admin authorization/antiforgery, live Agent concurrency/rate/shell limits, and Relay per-client backpressure.
+The tests cover policy precedence and validation, SQLite schema upgrade, authenticated snapshot endpoints, admin authorization/antiforgery, live Agent concurrency/rate/shell limits, Relay per-client backpressure, operational policy inheritance/reset, existing shell and lease preservation, Code Mode admission, and bounded request bodies.

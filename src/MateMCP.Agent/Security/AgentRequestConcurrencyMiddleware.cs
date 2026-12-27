@@ -1,4 +1,5 @@
 using MateMCP.Agent.Context;
+using MateMCP.Agent.Desktop;
 
 namespace MateMCP.Agent.Security;
 
@@ -17,6 +18,7 @@ public sealed class AgentRequestConcurrencyMiddleware(RequestDelegate next)
 
         var clientKey = requestContext.Current?.ClientKey ?? "local";
         using var lease = await limiter.AcquireAsync(clientKey, context.RequestAborted);
+        using var interactiveRequest = ComputerUseSessionManager.Shared.BeginRequestScope();
         await next(context);
     }
 }

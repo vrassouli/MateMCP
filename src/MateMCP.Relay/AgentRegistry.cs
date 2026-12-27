@@ -58,7 +58,7 @@ public sealed class AgentRegistry
         return true;
     }
 
-    private RelayAgentRuntimeLimits ResolveRuntimeLimits(string deviceId)
+    internal RelayAgentRuntimeLimits ResolveRuntimeLimits(string deviceId)
     {
         var current = Volatile.Read(ref _runtimeLimits);
         return current.Agents.TryGetValue(deviceId, out var agent) ? agent : current.Defaults;
@@ -255,7 +255,8 @@ public sealed class AgentRegistry
 
             connection.Disconnect();
             disconnectedAt = DateTimeOffset.UtcNow;
-            reconnectUntil = disconnectedAt + _reconnectGrace;
+            var graceSeconds = ResolveRuntimeLimits(deviceId).Operational?.AgentReconnectGraceSeconds;
+            reconnectUntil = disconnectedAt + (graceSeconds.HasValue ? TimeSpan.FromSeconds(graceSeconds.Value) : _reconnectGrace);
             session.Connection = null;
             session.State = AgentPresenceState.Reconnecting;
             session.LastDisconnectedAt = disconnectedAt;
@@ -264,7 +265,7 @@ public sealed class AgentRegistry
 
         _logger.LogWarning(
             "Relay registry entered reconnect grace: device={DeviceId}; connection={ConnectionId}; disconnectedAt={DisconnectedAt:O}; reconnectUntil={ReconnectUntil:O}; graceMs={ReconnectGraceMs:F0}; instance={RelayInstanceId}; registryCount={RegistryCount}",
-            deviceId, connection.ConnectionId, disconnectedAt, reconnectUntil, _reconnectGrace.TotalMilliseconds, _instanceIdentity.InstanceId, _agents.Count);
+            deviceId, connection.ConnectionId, disconnectedAt, reconnectUntil, (reconnectUntil - disconnectedAt).TotalMilliseconds, _instanceIdentity.InstanceId, _agents.Count);
         return true;
     }
 

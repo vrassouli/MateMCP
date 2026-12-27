@@ -7,6 +7,18 @@ namespace MateMCP.Api.Tests;
 public sealed class RuntimeLimitPolicyTests
 {
     [Fact]
+    public void Operational_limits_inherit_and_reject_unsafe_values()
+    {
+        var system = new AgentRuntimeLimitPolicy { ScopeKey = "system", Scope = "system", ShellIdleTimeoutSeconds = 1200, ShellMaxOutputChars = 100000 };
+        var agent = new AgentRuntimeLimitPolicy { ScopeKey = "agent:test", Scope = "agent", ShellMaxLifetimeSeconds = 7200, InteractiveLeaseIdleSeconds = 600 };
+        var result = RuntimeLimitPolicyResolver.Resolve(system, agent, [], 1);
+        Assert.Equal(new AgentOperationalLimits(1200, 7200, 100000, 65536, 600), result.Operational);
+        Assert.True(RuntimeLimitPolicyValidation.HasValues(agent));
+        agent.InteractiveLeaseIdleSeconds = 1801;
+        Assert.Single(RuntimeLimitPolicyValidation.ValidateOperational(agent));
+    }
+
+    [Fact]
     public void Resolver_applies_client_then_agent_then_system_precedence()
     {
         var system = new AgentRuntimeLimitPolicy
@@ -71,6 +83,7 @@ public sealed class RuntimeLimitPolicyTests
         await using var db = new ControlPlaneDbContext(options);
         await db.Database.OpenConnectionAsync();
 
+        await DatabaseSchemaUpgrade.EnsureRuntimeLimitPoliciesAsync(db, "sqlite");
         await DatabaseSchemaUpgrade.EnsureRuntimeLimitPoliciesAsync(db, "sqlite");
         db.AgentRuntimeLimitPolicies.Add(new AgentRuntimeLimitPolicy
         {

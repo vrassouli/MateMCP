@@ -1,11 +1,49 @@
 using System.Text.Json;
 using MateMCP.Agent.Desktop;
 using MateMCP.Agent.Context;
+using MateMCP.Agent.Configuration;
 
 namespace MateMCP.Agent.Tests;
 
 public sealed class ComputerUseSessionManagerTests
 {
+    [Fact]
+    public void Active_operation_prevents_expiration_and_new_leases_use_updated_duration()
+    {
+        using var temp = new TempComputerUseDirectory();
+        var clock = new TestClock();
+        var manager = new ComputerUseSessionManager(temp.Path, clock);
+        var provider = new AgentRuntimeLimitsProvider();
+        manager.ConfigureRuntimeLimits(provider);
+        provider.Apply(new AgentRuntimeLimitsSnapshot(1, new(16, 64, 300, 8), new(8, 32, 120, 4), new(),
+            new AgentOperationalLimits(InteractiveLeaseIdleSeconds: 60)));
+        var a = new AgentRequestContext("client-a", "A", "session-a", "request-a", "op-a", true);
+        var b = new AgentRequestContext("client-b", "B", "session-b", "request-b", "op-b", true);
+
+        using (manager.BeginRequestScope())
+        {
+            manager.EnsureAvailable(a);
+            clock.Advance(TimeSpan.FromSeconds(120));
+            Assert.Throws<InvalidOperationException>(() => manager.EnsureAvailable(b));
+            provider.Apply(new AgentRuntimeLimitsSnapshot(2, new(16, 64, 300, 8), new(8, 32, 120, 4), new(),
+                new AgentOperationalLimits(InteractiveLeaseIdleSeconds: 180)));
+        }
+
+        clock.Advance(TimeSpan.FromSeconds(61));
+        manager.EnsureAvailable(b);
+        clock.Advance(TimeSpan.FromSeconds(61));
+        Assert.Throws<InvalidOperationException>(() => manager.EnsureAvailable(a));
+        clock.Advance(TimeSpan.FromSeconds(120));
+        manager.EnsureAvailable(a);
+    }
+
+    private sealed class TestClock : TimeProvider
+    {
+        private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan duration) => _now += duration;
+    }
+
     [Fact]
     public void Touch_starts_a_visible_session_and_persists_status()
     {

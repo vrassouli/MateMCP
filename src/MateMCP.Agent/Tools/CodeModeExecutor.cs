@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MateMCP.Agent.Audit;
+using MateMCP.Agent.Configuration;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Protocol;
@@ -23,7 +24,7 @@ public interface ICodeModeExecutor
 }
 
 /// <summary>Composes existing MCP tools through the SDK's own argument binding and invocation path.</summary>
-public sealed class CodeModeExecutor(AuditLog audit, IConfiguration configuration) : ICodeModeExecutor
+public sealed class CodeModeExecutor(AuditLog audit, IConfiguration configuration, CodeModeAdmission? admission = null) : ICodeModeExecutor
 {
     public const int MaxToolCalls = 32;
     public const int MaxConcurrentToolCalls = 4;
@@ -57,8 +58,11 @@ public sealed class CodeModeExecutor(AuditLog audit, IConfiguration configuratio
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(requestServices);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(MaxExecutionTime);
+        var limits = requestServices.GetService<AgentRuntimeLimitsProvider>()?.Current.Operational;
+        timeout.CancelAfter(limits is null ? MaxExecutionTime : TimeSpan.FromSeconds(limits.CodeModeTimeoutSeconds));
         var ct = timeout.Token;
+        using var executionLease = admission is null ? null : await admission.AcquireAsync(ct);
+        var parallelLimit = limits?.MaxCodeModeParallelCalls ?? MaxConcurrentToolCalls;
         var stopwatch = Stopwatch.StartNew();
         var internalCalls = 0;
         var failures = 0;
@@ -68,7 +72,7 @@ public sealed class CodeModeExecutor(AuditLog audit, IConfiguration configuratio
         var selectedContent = new List<ContentBlock>();
         var selectedIds = new HashSet<string>(StringComparer.Ordinal);
         var contentLock = new object();
-        using var concurrency = new SemaphoreSlim(MaxConcurrentToolCalls, MaxConcurrentToolCalls);
+        using var concurrency = new SemaphoreSlim(parallelLimit, parallelLimit);
 
         // Reuse the incoming MCP request scope. Creating a second scope here would
         // give internal tool calls different scoped dependencies from the outer call.
@@ -246,8 +250,8 @@ public sealed class CodeModeExecutor(AuditLog audit, IConfiguration configuratio
                 throw new ArgumentException("Parallel operations must be a JSON array.", nameof(operationsJson));
 
             var operations = operationsDocument.RootElement.EnumerateArray().ToArray();
-            if (operations.Length is < 1 or > MaxConcurrentToolCalls)
-                throw new CodeModeLimitExceededException($"A parallel batch must contain between 1 and {MaxConcurrentToolCalls} operations.");
+            if (operations.Length < 1 || operations.Length > parallelLimit)
+                throw new CodeModeLimitExceededException($"A parallel batch must contain between 1 and {parallelLimit} operations.");
 
             if (Volatile.Read(ref internalCalls) + operations.Length > MaxToolCalls)
                 throw new CodeModeLimitExceededException($"Code Mode exceeded the limit of {MaxToolCalls} internal tool calls.");

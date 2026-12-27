@@ -13,6 +13,22 @@ namespace MateMCP.Agent.Tests;
 public sealed class InteractiveShellTests
 {
     [Fact]
+    public async Task Operational_limits_apply_to_new_shell_sessions_without_expiring_existing_sessions()
+    {
+        var limits = new AgentRuntimeLimitsProvider();
+        limits.Apply(new AgentRuntimeLimitsSnapshot(1, new(8, 32, 300, 4), new(4, 16, 120, 4),
+            new(), new AgentOperationalLimits(ShellIdleTimeoutSeconds: 30, ShellMaxLifetimeSeconds: 60)));
+        await using var manager = new InteractiveShellSessionManager(Options.Create(new MateOptions()), limits);
+        var original = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None);
+        limits.Apply(new AgentRuntimeLimitsSnapshot(2, new(8, 32, 300, 4), new(4, 16, 120, 4),
+            new(), new AgentOperationalLimits(ShellIdleTimeoutSeconds: 1, ShellMaxLifetimeSeconds: 2)));
+        var replacement = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None);
+        await Task.Delay(2200);
+        Assert.Throws<KeyNotFoundException>(() => manager.Read(replacement.SessionId, 0));
+        Assert.Equal(original.SessionId, manager.Read(original.SessionId, 0).SessionId);
+    }
+
+    [Fact]
     public async Task Interactive_process_supports_incremental_read_and_normal_input()
     {
         await using var manager = CreateManager();

@@ -177,6 +177,17 @@ public sealed class AgentRuntimeLimitPolicy
     public int? MaxPendingRequestsPerClient { get; set; }
     public int? RequestsPerMinutePerClient { get; set; }
     public int? MaxShellSessionsPerClient { get; set; }
+    public int? ShellIdleTimeoutSeconds { get; set; }
+    public int? ShellMaxLifetimeSeconds { get; set; }
+    public int? ShellMaxOutputChars { get; set; }
+    public int? ShellMaxInputChars { get; set; }
+    public int? InteractiveLeaseIdleSeconds { get; set; }
+    public int? MaxMcpRequestBytes { get; set; }
+    public int? RelayRequestTimeoutSeconds { get; set; }
+    public int? AgentReconnectGraceSeconds { get; set; }
+    public int? MaxCodeModeExecutions { get; set; }
+    public int? MaxCodeModeParallelCalls { get; set; }
+    public int? CodeModeTimeoutSeconds { get; set; }
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public Guid? UpdatedByUserId { get; set; }
 }

@@ -82,6 +82,19 @@ public static class PortalRuntimeLimitEndpoints
             return Results.Redirect("/admin/limits?notice=system-saved");
         });
 
+        group.MapPost("/system/reset", async (HttpContext context, ClaimsPrincipal principal, ControlPlaneDbContext db) =>
+        {
+            var policy = await db.AgentRuntimeLimitPolicies.SingleOrDefaultAsync(x => x.ScopeKey == SystemScopeKey, context.RequestAborted);
+            if (policy is not null)
+            {
+                var previous = DescribePolicy(policy);
+                db.AgentRuntimeLimitPolicies.Remove(policy);
+                await SaveAuditAsync(db, principal, "system", null, null, previous,
+                    DescribePolicy(new AgentRuntimeLimitPolicy { ScopeKey = SystemScopeKey, Scope = "system" }), context.RequestAborted);
+            }
+            return Results.Redirect("/admin/limits?notice=system-reset");
+        });
+
         group.MapPost("/agent", async (HttpContext context, ClaimsPrincipal principal, ControlPlaneDbContext db) =>
         {
             var form = await context.Request.ReadFormAsync(context.RequestAborted);
@@ -168,6 +181,7 @@ public static class PortalRuntimeLimitEndpoints
     {
         var noticeMarkup = notice switch
         {
+            "system-reset" => PortalUi.Alert("Built-in system defaults restored. Agent and client overrides are retained.", "success"),
             "system-saved" => PortalUi.Alert("System defaults saved. Connected Agents and Relay will pick up the new values automatically.", "success"),
             "agent-saved" => PortalUi.Alert("Agent overrides saved. Blank fields inherit system defaults.", "success"),
             "client-saved" => PortalUi.Alert("Client overrides saved. Blank fields inherit the Agent-level client defaults.", "success"),
@@ -187,6 +201,7 @@ public static class PortalRuntimeLimitEndpoints
             : string.Join("", agents.Select(x =>
                 $"<option value=\"{PortalUi.H(x.PublicId)}\"{(selectedAgent?.Id == x.Id ? " selected" : "")}>{PortalUi.H(x.Name)} · {PortalUi.H(x.Platform)}</option>"));
 
+        var inheritedOperational = RuntimeLimitPolicyResolver.Resolve(systemPolicy, null, [], 0).Operational!;
         var systemForm = $"""
             <section class="portal-section limits-section">
               <div class="portal-section-header"><div><h2>System defaults</h2><p>Applied to every Agent unless an Agent-level override exists.</p></div></div>
@@ -201,8 +216,28 @@ public static class PortalRuntimeLimitEndpoints
                   {Field("requestsPerMinutePerClient", "Per-client requests / minute", systemPolicy?.RequestsPerMinutePerClient ?? RuntimeLimitPolicyResolver.DefaultClient.RequestsPerMinute, "1–10000", 1, 10000)}
                   {Field("maxShellSessionsPerClient", "Per-client shell sessions", systemPolicy?.MaxShellSessionsPerClient ?? RuntimeLimitPolicyResolver.DefaultClient.MaxShellSessions, "1–64", 1, 64)}
                 </div>
+                <h3>Interactive resource limits</h3>
+                <p>Applied to new shell sessions and new ownership leases without restart; existing sessions keep their original limits.</p>
+                <div class="limits-fields">
+                  {Field("shellIdleTimeoutSeconds", "Shell idle timeout (seconds)", systemPolicy?.ShellIdleTimeoutSeconds ?? 600, "1–86400", 1, 86400)}
+                  {Field("shellMaxLifetimeSeconds", "Shell maximum lifetime (seconds)", systemPolicy?.ShellMaxLifetimeSeconds ?? 3600, "1–604800", 1, 604800)}
+                  {Field("shellMaxOutputChars", "Shell output buffer (characters)", systemPolicy?.ShellMaxOutputChars ?? 500000, "4096–2000000", 4096, 2000000)}
+                  {Field("shellMaxInputChars", "Shell input limit (characters)", systemPolicy?.ShellMaxInputChars ?? 65536, "1–262144", 1, 262144)}
+                  {Field("interactiveLeaseIdleSeconds", "Browser / Computer Use lease idle (seconds)", systemPolicy?.InteractiveLeaseIdleSeconds ?? 300, "60–1800", 60, 1800)}
+                </div>
+                <h3>Request and Code Mode limits</h3>
+                <p>Applied without restart to new requests; Code Mode bounds remain within the sandbox safety ceiling.</p>
+                <div class="limits-fields">
+                  {Field("maxMcpRequestBytes", "MCP request body (bytes)", systemPolicy?.MaxMcpRequestBytes ?? 4194304, "65536–4194304", 65536, 4194304)}
+                  {Field("relayRequestTimeoutSeconds", "Relay request timeout (seconds)", systemPolicy?.RelayRequestTimeoutSeconds ?? 120, "1–600", 1, 600)}
+                  {Field("agentReconnectGraceSeconds", "Agent reconnect grace (seconds)", systemPolicy?.AgentReconnectGraceSeconds ?? 20, "0–300", 0, 300)}
+                  {Field("maxCodeModeExecutions", "Concurrent Code Mode executions", systemPolicy?.MaxCodeModeExecutions ?? 2, "1–2", 1, 2)}
+                  {Field("maxCodeModeParallelCalls", "Parallel calls per Code Mode batch", systemPolicy?.MaxCodeModeParallelCalls ?? 4, "1–4", 1, 4)}
+                  {Field("codeModeTimeoutSeconds", "Code Mode execution timeout (seconds)", systemPolicy?.CodeModeTimeoutSeconds ?? 90, "1–90", 1, 90)}
+                </div>
                 <div class="limits-form-footer"><span>Lowering limits does not terminate work already admitted.</span><button class="button button-primary" type="submit">Save system defaults</button></div>
               </form>
+              <form method="post" action="/admin/limits/system/reset"><button class="button button-secondary" type="submit">Restore built-in system defaults</button></form>
             </section>
             """;
 
@@ -226,6 +261,24 @@ public static class PortalRuntimeLimitEndpoints
                     {Field("maxPendingRequestsPerClient", "Per-client pending requests", agentPolicy?.MaxPendingRequestsPerClient, $"Inherited: {effective.ClientDefaults.MaxPendingRequests}", 1, 4096)}
                     {Field("requestsPerMinutePerClient", "Per-client requests / minute", agentPolicy?.RequestsPerMinutePerClient, $"Inherited: {effective.ClientDefaults.RequestsPerMinute}", 1, 10000)}
                     {Field("maxShellSessionsPerClient", "Per-client shell sessions", agentPolicy?.MaxShellSessionsPerClient, $"Inherited: {effective.ClientDefaults.MaxShellSessions}", 1, 64)}
+                  </div>
+                  <h3>Interactive resource overrides</h3>
+                  <p>Blank fields inherit system defaults. Applied to new sessions and ownership leases.</p>
+                  <div class="limits-fields">
+                    {Field("shellIdleTimeoutSeconds", "Shell idle timeout (seconds)", agentPolicy?.ShellIdleTimeoutSeconds, $"Inherited: {inheritedOperational.ShellIdleTimeoutSeconds}", 1, 86400)}
+                    {Field("shellMaxLifetimeSeconds", "Shell maximum lifetime (seconds)", agentPolicy?.ShellMaxLifetimeSeconds, $"Inherited: {inheritedOperational.ShellMaxLifetimeSeconds}", 1, 604800)}
+                    {Field("shellMaxOutputChars", "Shell output buffer (characters)", agentPolicy?.ShellMaxOutputChars, $"Inherited: {inheritedOperational.ShellMaxOutputChars}", 4096, 2000000)}
+                    {Field("shellMaxInputChars", "Shell input limit (characters)", agentPolicy?.ShellMaxInputChars, $"Inherited: {inheritedOperational.ShellMaxInputChars}", 1, 262144)}
+                    {Field("interactiveLeaseIdleSeconds", "Browser / Computer Use lease idle (seconds)", agentPolicy?.InteractiveLeaseIdleSeconds, $"Inherited: {inheritedOperational.InteractiveLeaseIdleSeconds}", 60, 1800)}
+                  </div>
+                  <h3>Request and Code Mode overrides</h3>
+                  <div class="limits-fields">
+                    {Field("maxMcpRequestBytes", "MCP request body (bytes)", agentPolicy?.MaxMcpRequestBytes, $"Inherited: {inheritedOperational.MaxMcpRequestBytes}", 65536, 4194304)}
+                    {Field("relayRequestTimeoutSeconds", "Relay request timeout (seconds)", agentPolicy?.RelayRequestTimeoutSeconds, $"Inherited: {inheritedOperational.RelayRequestTimeoutSeconds}", 1, 600)}
+                    {Field("agentReconnectGraceSeconds", "Agent reconnect grace (seconds)", agentPolicy?.AgentReconnectGraceSeconds, $"Inherited: {inheritedOperational.AgentReconnectGraceSeconds}", 0, 300)}
+                    {Field("maxCodeModeExecutions", "Concurrent Code Mode executions", agentPolicy?.MaxCodeModeExecutions, $"Inherited: {inheritedOperational.MaxCodeModeExecutions}", 1, 2)}
+                    {Field("maxCodeModeParallelCalls", "Parallel calls per Code Mode batch", agentPolicy?.MaxCodeModeParallelCalls, $"Inherited: {inheritedOperational.MaxCodeModeParallelCalls}", 1, 4)}
+                    {Field("codeModeTimeoutSeconds", "Code Mode execution timeout (seconds)", agentPolicy?.CodeModeTimeoutSeconds, $"Inherited: {inheritedOperational.CodeModeTimeoutSeconds}", 1, 90)}
                   </div>
                   <div class="limits-form-footer"><span>Current effective Agent concurrency: {effective.Agent.MaxConcurrentRequests}; pending: {effective.Agent.MaxPendingRequests}.</span><button class="button button-primary" type="submit">Save Agent overrides</button></div>
                 </form>
@@ -303,6 +356,17 @@ public static class PortalRuntimeLimitEndpoints
         policy.MaxPendingRequests = ReadOptionalInt(form, "maxPendingRequests");
         policy.RequestsPerMinute = ReadOptionalInt(form, "requestsPerMinute");
         policy.MaxShellSessions = ReadOptionalInt(form, "maxShellSessions");
+        policy.ShellIdleTimeoutSeconds = ReadOptionalInt(form, "shellIdleTimeoutSeconds");
+        policy.ShellMaxLifetimeSeconds = ReadOptionalInt(form, "shellMaxLifetimeSeconds");
+        policy.ShellMaxOutputChars = ReadOptionalInt(form, "shellMaxOutputChars");
+        policy.ShellMaxInputChars = ReadOptionalInt(form, "shellMaxInputChars");
+        policy.InteractiveLeaseIdleSeconds = ReadOptionalInt(form, "interactiveLeaseIdleSeconds");
+        policy.MaxMcpRequestBytes = ReadOptionalInt(form, "maxMcpRequestBytes");
+        policy.RelayRequestTimeoutSeconds = ReadOptionalInt(form, "relayRequestTimeoutSeconds");
+        policy.AgentReconnectGraceSeconds = ReadOptionalInt(form, "agentReconnectGraceSeconds");
+        policy.MaxCodeModeExecutions = ReadOptionalInt(form, "maxCodeModeExecutions");
+        policy.MaxCodeModeParallelCalls = ReadOptionalInt(form, "maxCodeModeParallelCalls");
+        policy.CodeModeTimeoutSeconds = ReadOptionalInt(form, "codeModeTimeoutSeconds");
     }
 
     private static void ReadClientDefaults(IFormCollection form, AgentRuntimeLimitPolicy policy)
@@ -328,6 +392,7 @@ public static class PortalRuntimeLimitEndpoints
         errors.AddRange(RuntimeLimitPolicyValidation.Validate(policy.MaxConcurrentRequestsPerClient,
             policy.MaxPendingRequestsPerClient, policy.RequestsPerMinutePerClient,
             policy.MaxShellSessionsPerClient, required: false));
+        errors.AddRange(RuntimeLimitPolicyValidation.ValidateOperational(policy));
         return errors;
     }
 
@@ -370,7 +435,18 @@ public static class PortalRuntimeLimitEndpoints
             policy.MaxConcurrentRequestsPerClient,
             policy.MaxPendingRequestsPerClient,
             policy.RequestsPerMinutePerClient,
-            policy.MaxShellSessionsPerClient
+            policy.MaxShellSessionsPerClient,
+            policy.ShellIdleTimeoutSeconds,
+            policy.ShellMaxLifetimeSeconds,
+            policy.ShellMaxOutputChars,
+            policy.ShellMaxInputChars,
+            policy.InteractiveLeaseIdleSeconds,
+            policy.MaxMcpRequestBytes,
+            policy.RelayRequestTimeoutSeconds,
+            policy.AgentReconnectGraceSeconds,
+            policy.MaxCodeModeExecutions,
+            policy.MaxCodeModeParallelCalls,
+            policy.CodeModeTimeoutSeconds
         });
     private static async Task SaveAuditAsync(ControlPlaneDbContext db, ClaimsPrincipal principal,
         string scope, string? agentPublicId, string? clientKey, string previous, string next, CancellationToken ct)

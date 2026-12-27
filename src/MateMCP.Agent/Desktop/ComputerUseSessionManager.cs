@@ -40,6 +40,9 @@ public sealed class ComputerUseSessionManager
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly object _sync = new();
+    private readonly TimeProvider _clock;
+    private readonly AsyncLocal<RequestScope?> _currentRequest = new();
+    private readonly HashSet<RequestScope> _ownerRequests = new();
     private readonly string _dataDirectory;
     private readonly string _statusPath;
     private readonly string _indicatorPath;
@@ -56,9 +59,17 @@ public sealed class ComputerUseSessionManager
     private string? _ownerClientName;
     private string? _ownerSessionId;
     private DateTimeOffset? _ownerLastActivityAt;
+    private AgentRuntimeLimitsProvider? _runtimeLimits;
+    private TimeSpan _ownerLeaseDuration = OwnerLeaseIdleWindow;
 
-    public ComputerUseSessionManager(string? dataDirectory = null)
+    internal void ConfigureRuntimeLimits(AgentRuntimeLimitsProvider provider)
     {
+        lock (_sync) _runtimeLimits = provider;
+    }
+
+    public ComputerUseSessionManager(string? dataDirectory = null, TimeProvider? clock = null)
+    {
+        _clock = clock ?? TimeProvider.System;
         _dataDirectory = string.IsNullOrWhiteSpace(dataDirectory)
             ? ConfigurationBootstrap.GetUserDataDirectory()
             : Path.GetFullPath(dataDirectory);
@@ -67,11 +78,41 @@ public sealed class ComputerUseSessionManager
         _stopPath = Path.Combine(_dataDirectory, StopFileName);
     }
 
+    internal IDisposable BeginRequestScope()
+    {
+        var scope = new RequestScope(this, _currentRequest.Value);
+        _currentRequest.Value = scope;
+        return scope;
+    }
+
+    private void EndRequestScope(RequestScope scope)
+    {
+        lock (_sync)
+        {
+            if (_ownerRequests.Remove(scope) && _ownerClientKey is not null)
+                _ownerLastActivityAt = _clock.GetUtcNow();
+        }
+        if (ReferenceEquals(_currentRequest.Value, scope))
+            _currentRequest.Value = scope.Previous;
+    }
+
+    private sealed class RequestScope(ComputerUseSessionManager manager, RequestScope? previous) : IDisposable
+    {
+        private int _disposed;
+        public RequestScope? Previous { get; } = previous;
+        public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                manager.EndRequestScope(this);
+        }
+    }
+
     public ComputerUseStatus GetStatus()
     {
         lock (_sync)
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = _clock.GetUtcNow();
             SyncExternalControl_NoLock();
             ExpireOwnerLease_NoLock(now);
             var status = Snapshot(now);
@@ -82,7 +123,7 @@ public sealed class ComputerUseSessionManager
 
     public void EnsureAvailable(AgentRequestContext? owner = null)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock.GetUtcNow();
         lock (_sync)
         {
             SyncExternalControl_NoLock();
@@ -96,7 +137,7 @@ public sealed class ComputerUseSessionManager
     public ComputerUseStatus Touch(string mode, string? target = null, AgentRequestContext? owner = null)
     {
         if (string.IsNullOrWhiteSpace(mode)) throw new ArgumentException("Computer Use mode is required.", nameof(mode));
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock.GetUtcNow();
         lock (_sync)
         {
             SyncExternalControl_NoLock();
@@ -123,7 +164,7 @@ public sealed class ComputerUseSessionManager
 
     public ComputerUseStatus Release(AgentRequestContext? owner = null)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock.GetUtcNow();
         lock (_sync)
         {
             SyncExternalControl_NoLock();
@@ -134,6 +175,8 @@ public sealed class ComputerUseSessionManager
                 if (!IsSameOwner_NoLock(identity))
                     throw new UnauthorizedAccessException($"Computer Use is leased by '{_ownerClientName ?? "another AI client"}'. Only the owning client can release it.");
 
+                if (_ownerRequests.Any(scope => !ReferenceEquals(scope, _currentRequest.Value)))
+                    throw new InvalidOperationException("Computer Use has an in-flight operation. Release it after that operation completes.");
                 ClearOwnerLease_NoLock();
                 _sessionId = null;
                 _mode = null;
@@ -149,7 +192,7 @@ public sealed class ComputerUseSessionManager
     }
     public ComputerUseStatus Stop(string reason = "Stopped by local user")
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock.GetUtcNow();
         lock (_sync)
         {
             Directory.CreateDirectory(_dataDirectory);
@@ -172,7 +215,7 @@ public sealed class ComputerUseSessionManager
         {
             DeleteStopSentinel_NoThrow();
             ResetBlock_NoLock();
-            var status = Snapshot(DateTimeOffset.UtcNow);
+            var status = Snapshot(_clock.GetUtcNow());
             Persist_NoLock(status);
             return status;
         }
@@ -184,11 +227,11 @@ public sealed class ComputerUseSessionManager
         {
             if (_blocked) return;
             _blocked = true;
-            _revokedAt = DateTimeOffset.UtcNow;
+            _revokedAt = _clock.GetUtcNow();
             _revokeReason = "Stopped from local Companion.";
             _lastActivityAt = null;
             ClearOwnerLease_NoLock();
-            Persist_NoLock(Snapshot(DateTimeOffset.UtcNow));
+            Persist_NoLock(Snapshot(_clock.GetUtcNow()));
             return;
         }
 
@@ -196,7 +239,7 @@ public sealed class ComputerUseSessionManager
         if (_blocked)
         {
             ResetBlock_NoLock();
-            Persist_NoLock(Snapshot(DateTimeOffset.UtcNow));
+            Persist_NoLock(Snapshot(_clock.GetUtcNow()));
         }
     }
 
@@ -296,7 +339,7 @@ public sealed class ComputerUseSessionManager
 
     private void ExpireOwnerLease_NoLock(DateTimeOffset now)
     {
-        if (_ownerLastActivityAt is not { } last || now - last <= OwnerLeaseIdleWindow)
+        if (_ownerRequests.Count != 0 || _ownerLastActivityAt is not { } last || now - last <= _ownerLeaseDuration)
             return;
 
         ClearOwnerLease_NoLock();
@@ -313,6 +356,7 @@ public sealed class ComputerUseSessionManager
 
         if (_ownerClientKey is null)
         {
+            _ownerLeaseDuration = TimeSpan.FromSeconds(_runtimeLimits?.Current.Operational?.InteractiveLeaseIdleSeconds ?? OwnerLeaseIdleWindow.TotalSeconds);
             _ownerClientKey = owner.ClientKey;
             _ownerClientName = owner.ClientName;
             _ownerSessionId = owner.SessionId;
@@ -323,6 +367,8 @@ public sealed class ComputerUseSessionManager
             throw new InvalidOperationException($"Computer Use is exclusively leased by '{_ownerClientName ?? "another AI client"}' (session {ownerSession}). Wait for the lease to expire or ask the owning client to call computer_use_release.");
         }
 
+        if (_currentRequest.Value is { IsDisposed: false } scope)
+            _ownerRequests.Add(scope);
         _ownerLastActivityAt = now;
     }
     private bool IsSameOwner_NoLock(AgentRequestContext owner)
@@ -331,6 +377,7 @@ public sealed class ComputerUseSessionManager
 
     private void ClearOwnerLease_NoLock()
     {
+        _ownerRequests.Clear();
         _ownerClientKey = null;
         _ownerClientName = null;
         _ownerSessionId = null;

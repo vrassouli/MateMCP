@@ -1,7 +1,20 @@
 namespace MateMCP.Agent.Configuration;
 
 public sealed record RuntimeLimitValues(int MaxConcurrentRequests, int MaxPendingRequests, int RequestsPerMinute, int MaxShellSessions);
-public sealed record AgentRuntimeLimitsSnapshot(long Version, RuntimeLimitValues Agent, RuntimeLimitValues ClientDefaults, Dictionary<string, RuntimeLimitValues> Clients);
+public sealed record AgentOperationalLimits(
+    int ShellIdleTimeoutSeconds = 600,
+    int ShellMaxLifetimeSeconds = 3600,
+    int ShellMaxOutputChars = 500000,
+    int ShellMaxInputChars = 65536,
+    int InteractiveLeaseIdleSeconds = 300,
+    int MaxMcpRequestBytes = 4194304,
+    int RelayRequestTimeoutSeconds = 120,
+    int AgentReconnectGraceSeconds = 20,
+    int MaxCodeModeExecutions = 2,
+    int MaxCodeModeParallelCalls = 4,
+    int CodeModeTimeoutSeconds = 90);
+
+public sealed record AgentRuntimeLimitsSnapshot(long Version, RuntimeLimitValues Agent, RuntimeLimitValues ClientDefaults, Dictionary<string, RuntimeLimitValues> Clients, AgentOperationalLimits? Operational = null);
 
 public sealed class AgentRuntimeLimitsProvider
 {
@@ -20,6 +33,19 @@ public sealed class AgentRuntimeLimitsProvider
     public bool Apply(AgentRuntimeLimitsSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        if (snapshot.Operational is { } operational &&
+            (operational.ShellIdleTimeoutSeconds is < 1 or > 86400 ||
+             operational.ShellMaxLifetimeSeconds is < 1 or > 604800 ||
+             operational.ShellMaxOutputChars is < 4096 or > 2000000 ||
+             operational.ShellMaxInputChars is < 1 or > 262144 ||
+             operational.InteractiveLeaseIdleSeconds is < 60 or > 1800 ||
+             operational.MaxMcpRequestBytes is < 65536 or > 4194304 ||
+             operational.RelayRequestTimeoutSeconds is < 1 or > 600 ||
+             operational.AgentReconnectGraceSeconds is < 0 or > 300 ||
+             operational.MaxCodeModeExecutions is < 1 or > 2 ||
+             operational.MaxCodeModeParallelCalls is < 1 or > 4 ||
+             operational.CodeModeTimeoutSeconds is < 1 or > 90))
+            throw new InvalidOperationException("Operational limits contain out-of-range values.");
         Validate(snapshot.Agent);
         Validate(snapshot.ClientDefaults);
         foreach (var pair in snapshot.Clients)

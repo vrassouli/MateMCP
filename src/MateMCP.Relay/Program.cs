@@ -394,12 +394,12 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
         return Results.Unauthorized();
     }
     var targetAgentId = resolvedDeviceId!;
-    if (context.Request.ContentLength > options.MaxBodyBytes) return Results.StatusCode(413);
+    var operational = registry.ResolveRuntimeLimits(targetAgentId).Operational;
+    var requestBodyLimit = Math.Min(options.MaxBodyBytes, operational?.MaxMcpRequestBytes ?? options.MaxBodyBytes);
+    if (context.Request.ContentLength > requestBodyLimit) return Results.StatusCode(413);
 
-    using var requestStream = new MemoryStream();
-    await context.Request.Body.CopyToAsync(requestStream, context.RequestAborted);
-    if (requestStream.Length > options.MaxBodyBytes) return Results.StatusCode(413);
-    var requestBody = requestStream.ToArray();
+    var requestBody = await BoundedMcpBody.ReadAsync(context.Request.Body, requestBodyLimit, context.RequestAborted);
+    if (requestBody is null) return Results.StatusCode(413);
     if (!ScopeAllowsPayload(principal!, requestBody)) return Results.StatusCode(StatusCodes.Status403Forbidden);
 
     if (stableEndpoint && McpPublicEndpoint.TryGetProfileCallId(requestBody, out var profileCallId))
@@ -515,7 +515,8 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
             registry,
             agent,
             request,
-            options,
+            operational?.RelayRequestTimeoutSeconds ?? options.RequestTimeoutSeconds,
+            operational?.AgentReconnectGraceSeconds ?? options.AgentReconnectGraceSeconds,
             logger,
             context.TraceIdentifier,
             targetAgentId,
@@ -584,14 +585,15 @@ static async Task<RelayResponse> SendWithRecoveryAsync(
     AgentRegistry registry,
     AgentConnection initialAgent,
     RelayRequest initialRequest,
-    RelayOptions options,
+    int requestTimeoutSeconds,
+    int reconnectGraceSeconds,
     ILogger logger,
     string requestId,
     string deviceId,
     string relayInstanceId,
     CancellationToken cancellationToken)
 {
-    var deadline = DateTimeOffset.UtcNow.AddSeconds(Math.Max(1, options.RequestTimeoutSeconds));
+    var deadline = DateTimeOffset.UtcNow.AddSeconds(Math.Max(1, requestTimeoutSeconds));
     var agent = initialAgent;
     var request = initialRequest;
 
@@ -608,7 +610,7 @@ static async Task<RelayResponse> SendWithRecoveryAsync(
         {
             var now = DateTimeOffset.UtcNow;
             var snapshot = registry.Snapshot(deviceId);
-            var reconnectUntil = snapshot.ReconnectUntil ?? now.AddSeconds(Math.Max(0, options.AgentReconnectGraceSeconds));
+            var reconnectUntil = snapshot.ReconnectUntil ?? now.AddSeconds(Math.Max(0, reconnectGraceSeconds));
             var waitUntil = deadline < reconnectUntil ? deadline : reconnectUntil;
             var wait = waitUntil - now;
 

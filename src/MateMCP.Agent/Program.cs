@@ -68,6 +68,7 @@ builder.Services.AddSingleton<ProjectRegistry>();
 builder.Services.AddSingleton<ProjectConfigurationService>();
 builder.Services.AddSingleton(sp => new SkillMemoryStore(sp.GetRequiredService<ProjectRegistry>(), Path.Combine(Path.GetDirectoryName(userConfigPath)!, "skills-memory.json")));
 builder.Services.AddSingleton<AuditLog>();
+builder.Services.AddSingleton<CodeModeAdmission>();
 builder.Services.AddSingleton<CodeModeExecutor>();
 builder.Services.AddSingleton<ICodeModeExecutor>(sp => sp.GetRequiredService<CodeModeExecutor>());
 builder.Services.AddSingleton<ApprovalPolicyStore>();
@@ -124,6 +125,7 @@ builder.Services.AddMcpServer().WithHttpTransport(o =>
 }).WithToolsFromAssembly();
 
 var app = builder.Build();
+ComputerUseSessionManager.Shared.ConfigureRuntimeLimits(app.Services.GetRequiredService<AgentRuntimeLimitsProvider>());
 try
 {
     var migration = await app.Services.GetRequiredService<SkillMemoryStore>().MigrateLegacyProjectItemsAsync(CancellationToken.None);
@@ -140,6 +142,7 @@ catch (Exception ex)
 }
 app.UseMiddleware<BearerTokenMiddleware>();
 app.UseMiddleware<AgentRequestRateLimitMiddleware>();
+app.UseMiddleware<AgentMcpBodyLimitMiddleware>();
 app.UseMiddleware<AgentRequestConcurrencyMiddleware>();
 app.Use(async (context, next) =>
 {

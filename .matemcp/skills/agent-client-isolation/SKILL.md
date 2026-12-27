@@ -20,7 +20,7 @@ Use this skill when changing how multiple independent MCP clients share one Mate
 
 - Each interactive shell session records its owner ClientKey and MCP SessionId. Enforce ownership on read, write, secret injection, command inspection, and close. The local Companion management surface is a trusted local control path and may inspect/manage all local sessions.
 - Browser automation and native desktop Computer Use currently share one exclusive per-Agent lease because both operate on shared interactive state. Acquire/renew it before a stateful action; reject a different owner with a clear conflict message.
-- The lease expires after five minutes without activity and can be released explicitly through computer_use_release. The local Companion Stop action remains authoritative and clears the lease.
+- The lease has a configurable idle duration (five minutes by default) captured when acquired. Pin ownership while authenticated owner requests are in flight; do not allow explicit release to transfer ownership during another active owner request. Release explicitly through computer_use_release when idle. The local Companion Stop action remains authoritative and clears the lease.
 - Keep the public Companion indicator limited to the client display name. Do not expose ClientKey, OwnerSessionId, target/window title, or other private state in the public indicator file.
 - Browser visual captures are owned by the creating ClientKey and SessionId; another client/session must not be able to compare or retrieve them.
 
@@ -39,6 +39,8 @@ Use this skill when changing how multiple independent MCP clients share one Mate
 - Relay enforces pending-request capacity and upstream concurrency per Agent/OAuth grant. Agent applies a shared final concurrency gate to all MCP requests (relayed and direct/local), plus fixed-window request rates and shell-session limits per Agent/grant.
 - Reductions never cancel admitted requests or terminate existing shell sessions. Pending capacity reductions reject new admissions until the queue drains. Rate limits use current fixed-window counters.
 - Runtime policy defaults: Agent concurrency 16, pending requests 64, requests/minute 300, shell sessions 8; per-client defaults 8, 32, 120, and 4 respectively. Allowed ranges are validated in the API before persistence.
+
+- System/Agent operational limits cover shell lifetime/buffers, interactive lease idle duration, MCP body size, Relay timeouts/grace and Code Mode admission/batches/timeout. Preserve existing session/lease settings, enforce hard transport/sandbox ceilings, and retain Agent/client overrides on system reset. See docs/runtime-limits.md.
 
 ## Remaining product controls
 
