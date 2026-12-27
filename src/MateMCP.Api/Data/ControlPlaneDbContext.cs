@@ -7,6 +7,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
     public DbSet<UserAccount> Users => Set<UserAccount>();
     public DbSet<ExternalLogin> ExternalLogins => Set<ExternalLogin>();
     public DbSet<AgentDevice> Agents => Set<AgentDevice>();
+    public DbSet<AgentApiKey> AgentApiKeys => Set<AgentApiKey>();
     public DbSet<EnrollmentSession> Enrollments => Set<EnrollmentSession>();
     public DbSet<ApprovalRequest> Approvals => Set<ApprovalRequest>();
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
@@ -33,8 +34,26 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
 
         builder.Entity<AgentDevice>().HasIndex(x => x.PublicId).IsUnique();
         builder.Entity<AgentDevice>().HasIndex(x => x.CredentialHash).IsUnique();
+
+        builder.Entity<AgentApiKey>().Property(x => x.KeyId).HasMaxLength(32);
+        builder.Entity<AgentApiKey>().Property(x => x.KeyHash).HasMaxLength(64);
+        builder.Entity<AgentApiKey>().HasIndex(x => x.KeyId).IsUnique();
+        builder.Entity<AgentApiKey>().HasIndex(x => x.AgentDeviceId).IsUnique();
+        builder.Entity<AgentApiKey>()
+            .HasOne(x => x.AgentDevice)
+            .WithMany()
+            .HasForeignKey(x => x.AgentDeviceId)
+            .OnDelete(DeleteBehavior.Cascade);
         builder.Entity<EnrollmentSession>().HasIndex(x => x.UserCode).IsUnique();
         builder.Entity<EnrollmentSession>().HasIndex(x => x.DeviceCodeHash).IsUnique();
+        builder.Entity<EnrollmentSession>().Property(x => x.NativeRequestHash).HasMaxLength(64);
+        builder.Entity<EnrollmentSession>().Property(x => x.NativeCodeChallenge).HasMaxLength(64);
+        builder.Entity<EnrollmentSession>().Property(x => x.NativeCallbackUri).HasMaxLength(256);
+        builder.Entity<EnrollmentSession>().Property(x => x.NativeStateHash).HasMaxLength(64);
+        builder.Entity<EnrollmentSession>().Property(x => x.RecoverAgentId).HasMaxLength(64);
+        builder.Entity<EnrollmentSession>().Property(x => x.NativeAuthorizationCodeHash).HasMaxLength(64);
+        builder.Entity<EnrollmentSession>().HasIndex(x => x.NativeRequestHash).IsUnique().HasFilter("[NativeRequestHash] IS NOT NULL");
+        builder.Entity<EnrollmentSession>().HasIndex(x => x.NativeAuthorizationCodeHash).IsUnique().HasFilter("[NativeAuthorizationCodeHash] IS NOT NULL");
         builder.Entity<ApprovalRequest>().HasIndex(x => new { x.AgentDeviceId, x.Status });
         builder.Entity<AgentRuntimeLimitPolicy>().Property(x => x.ScopeKey).HasMaxLength(180);
         builder.Entity<AgentRuntimeLimitPolicy>().Property(x => x.Scope).HasMaxLength(16);
@@ -84,6 +103,19 @@ public sealed class AgentDevice
     public bool IsRevoked { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? LastSeenAt { get; set; }
+    public DateTimeOffset? LastUsedAt { get; set; }
+}
+
+public sealed class AgentApiKey
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public required Guid AgentDeviceId { get; set; }
+    public AgentDevice? AgentDevice { get; set; }
+    public required string KeyId { get; set; }
+    public required string KeyHash { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? LastUsedAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
 }
 
 public sealed class EnrollmentSession
@@ -96,6 +128,13 @@ public sealed class EnrollmentSession
     public Guid? ApprovedByUserId { get; set; }
     public bool Consumed { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
+    public string? NativeRequestHash { get; set; }
+    public string? NativeCodeChallenge { get; set; }
+    public string? NativeCallbackUri { get; set; }
+    public string? NativeStateHash { get; set; }
+    public string? RecoverAgentId { get; set; }
+    public string? NativeAuthorizationCodeHash { get; set; }
+    public DateTimeOffset? NativeAuthorizationCodeExpiresAt { get; set; }
 }
 
 public sealed class ApprovalRequest

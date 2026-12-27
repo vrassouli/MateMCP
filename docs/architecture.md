@@ -17,7 +17,7 @@ MateMCP is a macOS-first local Agent connected through a Relay and OAuth Control
 
 ## Identity and enrollment
 
-The Agent uses a device-authorization enrollment flow. The user signs in in a browser, approves the device, and the Control Plane issues a per-Agent credential. The credential is stored in macOS Keychain. Relay validates it with the Control Plane at WebSocket connection time.
+The Companion uses a native browser sign-in flow based on OAuth Authorization Code + PKCE. It starts a temporary callback listener bound only to `127.0.0.1`, opens the Control Plane authorization page, and completes enrollment after the authenticated user confirms the account and device. The authorization code and PKCE verifier are exchanged directly by the local Agent; no device code or credential is copied through the UI. The resulting per-Agent credential is stored in the operating system secure store (macOS Keychain or Windows Credential Manager). Relay validates it with the Control Plane at WebSocket connection time. The legacy device-authorization endpoints remain available for compatibility, but the current Companion uses the native flow.
 
 ## Approval model
 

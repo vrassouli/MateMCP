@@ -15,6 +15,14 @@ Use this skill when changing Agent online/activity visibility, Relay runtime tel
 
 - Keep durable OAuth client display identity in AgentRuntimeClients separately from the 500-event runtime stream. Store only the bounded stable ClientKey, ClientName, and first/last-seen timestamps; never store OAuth tokens or raw grant identifiers.
 
+## Last Used semantics
+
+- AgentDevice.LastUsedAt is the durable per-device summary of the latest successful runtime.request activity.
+- Update it only when a runtime.request is normalized to success; connected, disconnected, and heartbeat-driven LastSeenAt updates must never change it.
+- Store the summary in UTC and keep it independent of the 500-event runtime retention window so old successful use does not disappear when telemetry events are pruned.
+- When adding the column to an existing database, backfill from the newest retained runtime.request events ordered by monotonic audit Id, selecting the latest successful event. Keep the SQLite and SQL Server schema upgrade paths additive and idempotent.
+- Companion consumes the timestamp in its existing batched device response and existing refresh cycle; do not add per-device polling.
+
 ## Privacy boundary
 
 - Relay telemetry may record the JSON-RPC method and, for `tools/call`, the tool name.

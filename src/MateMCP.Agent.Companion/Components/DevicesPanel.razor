@@ -1,6 +1,7 @@
 @implements IAsyncDisposable
 @inject AgentApiClient Api
 @inject AgentProcessController AgentProcess
+@using Microsoft.Maui.ApplicationModel
 
 @if (!string.IsNullOrWhiteSpace(Error))
 {
@@ -9,6 +10,14 @@
 @if (!string.IsNullOrWhiteSpace(Message))
 {
     <div class="panel"><div class="muted">@Message</div></div>
+}
+@if (PendingEnrollment?.Pending == true)
+{
+    <div class="panel">
+        <strong>Waiting for browser sign-in</strong>
+        <div class="muted">Complete sign-in in the browser to connect this computer. This request expires at @PendingEnrollment.ExpiresAt?.ToLocalTime().ToString("g").</div>
+        <div class="actions"><Button Text="Cancel sign-in" OnClick="CancelEnrollmentAsync" /></div>
+    </div>
 }
 
 @if (Status is null)
@@ -28,6 +37,10 @@ else
 
     <div class="panel">
         <strong>This device</strong>
+        @if (!string.IsNullOrWhiteSpace(Status.AccountEmail))
+        {
+            <div class="muted">Connected account: @Status.AccountEmail</div>
+        }
         @if (CurrentDevice is not null)
         {
             <div class="row">
@@ -36,6 +49,8 @@ else
                 <div class="muted">@CurrentDevice.Status · @CurrentDevice.Id</div>
                 <div><a class="link" href="@CurrentDevice.McpUrl" target="_blank" rel="noopener noreferrer">@CurrentDevice.McpUrl</a></div>
                 <div class="muted">@FormatLastSeen(CurrentDevice.LastSeenAt)</div>
+                <div class="muted">@DeviceTimestampFormatter.FormatLastUsed(CurrentDevice.LastUsedAt)</div>
+                <DeviceApiKeyPanel Device="CurrentDevice" OnChanged="RefreshDevicesAsync" />
             </div>
             <div class="actions">
                 @if (!ConfirmCurrentRemoval)
@@ -88,7 +103,7 @@ else
             </div>
             @if (Status.EnrollmentSuppressed)
             {
-                <div class="muted" style="margin-top:8px">Automatic enrollment is disabled because this device was explicitly signed out.</div>
+                <div class="muted" style="margin-top:8px">Enrollment is paused until you choose to sign in again.</div>
             }
         }
     </div>
@@ -112,6 +127,8 @@ else
                             <div class="muted">@device.Status · @device.Id</div>
                             <div><a class="link" href="@device.McpUrl" target="_blank" rel="noopener noreferrer">@device.McpUrl</a></div>
                             <div class="muted">@FormatLastSeen(device.LastSeenAt)</div>
+                            <div class="muted">@DeviceTimestampFormatter.FormatLastUsed(device.LastUsedAt)</div>
+                            <DeviceApiKeyPanel Device="device" OnChanged="RefreshDevicesAsync" />
                             <div class="actions">
                                 @if (ConfirmRevokeId == device.Id)
                                 {
@@ -137,6 +154,7 @@ else
     private Task? _pollTask;
     private bool _disposed;
     private DeviceManagementStatus? Status { get; set; }
+    private NativeEnrollmentStatus? PendingEnrollment { get; set; }
     private string? Error { get; set; }
     private string? Message { get; set; }
     private bool Busy { get; set; }
@@ -161,15 +179,20 @@ else
         _pollTask = PollAsync(ct);
     }
 
+    private Task RefreshDevicesAsync()
+        => _disposed || _disposeCts.IsCancellationRequested ? Task.CompletedTask : RefreshAsync(_disposeCts.Token);
+
     private async Task RefreshAsync(CancellationToken ct)
     {
         if (_disposed || ct.IsCancellationRequested || Busy || !AgentProcess.IsRunning()) return;
         try
         {
             var status = await Api.GetDevicesAsync(ct);
+            var pendingEnrollment = await Api.GetNativeEnrollmentStatusAsync(ct);
             if (_disposed || ct.IsCancellationRequested) return;
 
             Status = status;
+            PendingEnrollment = pendingEnrollment;
             Error = null;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -184,20 +207,21 @@ else
     {
         if (Busy) return;
         Busy = true;
-        Message = "Starting sign-in and device enrollment…";
+        Message = "Opening secure sign-in…";
         Error = null;
         try
         {
-            await Api.EnableEnrollmentAsync(_disposeCts.Token);
-            await AgentProcess.RestartAsync(_disposeCts.Token);
-            await Task.Delay(700, _disposeCts.Token);
-            await RefreshAfterBusyAsync();
-            Message = "The Agent restarted and opened the MateMCP sign-in / Add device flow in your browser.";
+            var enrollment = await Api.StartNativeEnrollmentAsync(_disposeCts.Token)
+                ?? throw new InvalidOperationException("The Agent did not return a sign-in URL.");
+            var opened = await Browser.Default.OpenAsync(new Uri(enrollment.AuthorizationUrl), BrowserLaunchMode.SystemPreferred);
+            Message = opened
+                ? "Sign-in opened in your browser. Complete login or account creation there; this device will connect automatically."
+                : "The browser could not be opened. Retry sign-in from Companion.";
         }
         catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            Error = $"Could not start device enrollment: {ex.Message}";
+            Error = $"Could not start device sign-in: {ex.Message}";
             Message = null;
         }
         finally
@@ -206,6 +230,26 @@ else
         }
     }
 
+    private async Task CancelEnrollmentAsync()
+    {
+        if (Busy) return;
+        Busy = true;
+        try
+        {
+            await Api.CancelNativeEnrollmentAsync(_disposeCts.Token);
+            PendingEnrollment = new NativeEnrollmentStatus(false, null);
+            Message = "Pending sign-in was cancelled.";
+        }
+        catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Error = $"Could not cancel sign-in: {ex.Message}";
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
     private async Task RemoveCurrentAsync()
     {
         if (Busy) return;

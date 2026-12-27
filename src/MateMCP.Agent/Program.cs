@@ -48,6 +48,7 @@ builder.WebHost.ConfigureKestrel(kestrel =>
 });
 
 builder.Services.AddSingleton(credentialStore);
+builder.Services.AddSingleton<IAgentCredentialStore>(credentialStore);
 builder.Services.AddSingleton(agentLogStore);
 builder.Services.AddSingleton(new LocalAccessCredential(localAccessToken));
 builder.Services.AddHttpContextAccessor();
@@ -59,6 +60,7 @@ builder.Services.AddSingleton<AgentRequestConcurrencyLimiter>();
 builder.Services.AddSingleton(new EnrollmentStateStore(userConfigPath));
 builder.Services.AddSingleton(new CodeModeSettingsStore(userConfigPath));
 builder.Services.AddSingleton<DeviceManagementService>();
+builder.Services.AddSingleton<NativeEnrollmentService>();
 builder.Services.AddSingleton<UserSecretStore>();
 builder.Services.AddSingleton<ICredentialStore>(sp => sp.GetRequiredService<UserSecretStore>());
 builder.Services.AddSingleton<InteractiveShellSessionManager>();
@@ -107,7 +109,6 @@ builder.Services.AddHttpClient(WebPageReader.HttpClientName, client =>
 builder.Services.AddSingleton<WebPageReader>();
 builder.Services.AddHostedService<AgentPowerInhibitionService>(sp => sp.GetRequiredService<AgentPowerInhibitionService>());
 builder.Services.AddHostedService<BackgroundDesktopUpdateService>(sp => sp.GetRequiredService<BackgroundDesktopUpdateService>());
-builder.Services.AddHostedService<EnrollmentService>();
 builder.Services.AddHostedService<AgentRuntimeLimitsSyncService>();
 builder.Services.AddHostedService<RelayConnector>();
 
@@ -185,7 +186,7 @@ app.MapGet("/status", (HttpContext context, Microsoft.Extensions.Options.IOption
         version = agentVersion,
         endpoint = $"{(current.AllowInsecureHttp ? "http" : "https")}://{current.BindAddress}:{current.Port}/mcp",
         management = $"http://127.0.0.1:{current.Port}/ui",
-        managementApi = new { revision = 6, capabilities = new[] { "projects-stable-id", "skills-memory", "global-skills-memory", "repository-skills", "desktop-update", "desktop-update-handoff", "agent-logs", "power-inhibition", "computer-use-preview" } },
+        managementApi = new { revision = 7, capabilities = new[] { "device-api-keys", "projects-stable-id", "skills-memory", "global-skills-memory", "repository-skills", "desktop-update", "desktop-update-handoff", "agent-logs", "power-inhibition", "computer-use-preview" } },
         configuration = userConfigPath,
         projects = projects.All.Select(p => p.Name).ToArray(),
         shellApproval = current.RequireShellApproval,
@@ -198,7 +199,7 @@ app.MapGet("/status", (HttpContext context, Microsoft.Extensions.Options.IOption
             interactiveSessions = sessions.ActiveSessionCount
         },
         mcpTools = new { count = McpToolCatalog.Names.Count, revision = McpToolCatalog.Revision, names = McpToolCatalog.Names },
-        relay = new { current.Relay.Enabled, current.Relay.Url, current.Relay.DeviceId, current.Relay.EnrollmentSuppressed },
+        relay = new { current.Relay.Enabled, current.Relay.Url, current.Relay.DeviceId, current.Relay.EnrollmentSuppressed, current.Relay.AccountEmail },
         credentials = OperatingSystem.IsMacOS() ? "macOS Keychain" : OperatingSystem.IsWindows() ? "Windows Credential Manager" : "platform credential store"
     });
 });
@@ -209,15 +210,25 @@ app.MapGet("/devices", async (HttpContext context, DeviceManagementService devic
     try { return Results.Ok(await devices.GetStatusAsync(ct)); }
     catch (HttpRequestException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway); }
 });
-app.MapPost("/devices/enrollment/enable", (HttpContext context, DeviceManagementService devices) =>
+app.MapPost("/devices/enrollment/start", async (HttpContext context, NativeEnrollmentService enrollment, CancellationToken ct) =>
 {
     if (!IsLoopback(context)) return Results.NotFound();
-    try
-    {
-        devices.EnableEnrollment();
-        return Results.Ok(new { status = "enabled", restartRequired = true });
-    }
+    context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    try { return Results.Ok(await enrollment.StartAsync(ct)); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException) { return Results.Problem("MateMCP sign-in could not be started.", statusCode: StatusCodes.Status502BadGateway); }
+});
+app.MapGet("/devices/enrollment/status", (HttpContext context, NativeEnrollmentService enrollment) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    return Results.Ok(enrollment.GetStatus());
+});
+app.MapDelete("/devices/enrollment/pending", async (HttpContext context, NativeEnrollmentService enrollment, CancellationToken ct) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    await enrollment.CancelAsync(ct);
+    return Results.NoContent();
 });
 app.MapDelete("/devices/current", async (HttpContext context, DeviceManagementService devices, CancellationToken ct) =>
 {
@@ -244,6 +255,48 @@ app.MapDelete("/devices/{deviceId}", async (string deviceId, HttpContext context
     catch (HttpRequestException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway); }
 });
 
+app.MapPost("/devices/{deviceId}/api-key", async (string deviceId, HttpContext context, DeviceManagementService devices, CancellationToken ct) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    try { return Results.Ok(await devices.CreateApiKeyAsync(deviceId, ct)); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway); }
+});
+app.MapPost("/devices/{deviceId}/api-key/renew", async (string deviceId, HttpContext context, DeviceManagementService devices, CancellationToken ct) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    try { return Results.Ok(await devices.RenewApiKeyAsync(deviceId, ct)); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway); }
+});
+app.MapPost("/devices/{deviceId}/api-key/revoke", async (string deviceId, HttpContext context, DeviceManagementService devices, CancellationToken ct) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    try
+    {
+        await devices.RevokeApiKeyAsync(deviceId, ct);
+        return Results.Ok(new { status = "revoked" });
+    }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway); }
+});
+app.MapDelete("/devices/{deviceId}/api-key", async (string deviceId, HttpContext context, DeviceManagementService devices, CancellationToken ct) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    try
+    {
+        await devices.DeleteApiKeyAsync(deviceId, ct);
+        return Results.Ok(new { status = "deleted" });
+    }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway); }
+});
 app.MapGet("/desktop-update", async (HttpContext context, BackgroundDesktopUpdateService updates, CancellationToken ct) =>
 {
     if (!IsLoopback(context)) return Results.NotFound();

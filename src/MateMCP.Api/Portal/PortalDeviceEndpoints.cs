@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using MateMCP.Api.Data;
+using MateMCP.Api.Security;
 using Microsoft.EntityFrameworkCore;
 
 namespace MateMCP.Api.Portal;
@@ -283,6 +284,7 @@ public static class PortalDeviceEndpoints
             if (agent is null) return Results.NotFound();
 
             agent.IsRevoked = true;
+            await AgentApiKeyRevocation.RevokeForDeviceAsync(db, agent, ownerId, "portal-user", context.RequestAborted);
             db.AuditEvents.Add(new AuditEvent
             {
                 UserId = ownerId,

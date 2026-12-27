@@ -1,0 +1,98 @@
+@using Microsoft.Maui.ApplicationModel
+@inject AgentApiClient Api
+@inject AgentProcessController AgentProcess
+
+<main class="welcome-screen">
+    <section class="welcome-card" aria-labelledby="welcome-title">
+        <div class="welcome-brand">MateMCP</div>
+        <div class="welcome-eyebrow">Your local AI companion</div>
+        <h1 id="welcome-title">Welcome to MateMCP.</h1>
+        <p class="welcome-intro">Connect this computer to your MateMCP account. Your Agent stays on this device; your browser is used only to sign in and authorize this computer.</p>
+
+        <ol class="welcome-steps">
+            <li><span>1</span><div><strong>Sign in or create an account</strong><small>Your browser opens the secure MateMCP sign-in page. Google and other enabled sign-in providers are available there.</small></div></li>
+            <li><span>2</span><div><strong>Confirm the account</strong><small>MateMCP shows which account and computer are being connected. No device code needs to be copied.</small></div></li>
+            <li><span>3</span><div><strong>Return to Companion</strong><small>The connection completes automatically. Your device URL and account status appear here.</small></div></li>
+        </ol>
+
+        @if (!string.IsNullOrWhiteSpace(Message))
+        {
+            <div class="welcome-message" role="status">@Message</div>
+        }
+        @if (!string.IsNullOrWhiteSpace(Error))
+        {
+            <div class="welcome-error" role="alert">@Error</div>
+        }
+
+        <div class="welcome-actions">
+            <button class="button button-primary" type="button" disabled="@Busy" @onclick="BeginSignInAsync">
+                @(Busy ? "Preparing sign-in…" : HasStarted ? "Try sign-in again" : "Log in")
+            </button>
+            <button class="button button-ghost" type="button" disabled="@Busy" @onclick="ContinueWithoutAccountAsync">Continue without signing in</button>
+        </div>
+        <p class="welcome-footnote">If you close the browser, Companion remains open. You can retry sign-in at any time.</p>
+    </section>
+</main>
+
+@code {
+    [Parameter] public EventCallback OnContinue { get; set; }
+
+    private bool Busy { get; set; }
+    private bool HasStarted { get; set; }
+    private string? Message { get; set; }
+    private string? Error { get; set; }
+
+    private async Task BeginSignInAsync()
+    {
+        if (Busy) return;
+        Busy = true;
+        Error = null;
+        Message = "Preparing a secure sign-in request…";
+        try
+        {
+            if (!AgentProcess.IsRunning())
+                await AgentProcess.StartAsync();
+
+            var currentStatus = await Api.GetStatusAsync();
+            if (currentStatus?.Relay.Enabled != true)
+                throw new InvalidOperationException("MateMCP Relay is disabled in the local Agent configuration.");
+            if (!string.IsNullOrWhiteSpace(currentStatus.Relay.DeviceId))
+            {
+                Message = $"This computer is already connected as {currentStatus.Relay.AccountEmail ?? currentStatus.Relay.DeviceId}.";
+                await OnContinue.InvokeAsync();
+                return;
+            }
+
+            var enrollment = await Api.StartNativeEnrollmentAsync()
+                ?? throw new InvalidOperationException("The Agent did not return a sign-in URL.");
+            HasStarted = true;
+            var opened = await Browser.Default.OpenAsync(new Uri(enrollment.AuthorizationUrl), BrowserLaunchMode.SystemPreferred);
+            Message = opened
+                ? "Browser opened. Sign in or create an account there; Companion will connect this computer when you finish."
+                : "The browser could not be opened. Select Try sign-in again in Companion to retry.";
+        }
+        catch (Exception ex)
+        {
+            Error = $"Could not start sign-in: {ex.Message}";
+            Message = null;
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    private async Task ContinueWithoutAccountAsync()
+    {
+        if (HasStarted)
+        {
+            try { await Api.CancelNativeEnrollmentAsync(CancellationToken.None); }
+            catch (Exception ex)
+            {
+                Error = $"Could not cancel the pending sign-in: {ex.Message}";
+                return;
+            }
+        }
+        await OnContinue.InvokeAsync();
+    }
+}

@@ -22,11 +22,11 @@ public sealed class DeviceManagementService(
         var current = options.CurrentValue;
         var currentId = current.Relay.DeviceId;
         if (string.IsNullOrWhiteSpace(currentId))
-            return new DeviceManagementStatus(false, current.Relay.EnrollmentSuppressed, null, []);
+            return new DeviceManagementStatus(false, current.Relay.EnrollmentSuppressed, null, [], AccountEmail: current.Relay.AccountEmail);
 
         var credential = await credentials.GetAsync(currentId, ct);
         if (string.IsNullOrWhiteSpace(credential))
-            return new DeviceManagementStatus(false, current.Relay.EnrollmentSuppressed, currentId, []);
+            return new DeviceManagementStatus(false, current.Relay.EnrollmentSuppressed, currentId, [], AccountEmail: current.Relay.AccountEmail);
 
         using var client = CreateClient(current, credential);
         var requestPath = $"api/agents/{Uri.EscapeDataString(currentId)}/devices";
@@ -35,24 +35,24 @@ public sealed class DeviceManagementService(
             using var response = await client.GetAsync(requestPath, ct);
             if (response.StatusCode == HttpStatusCode.Unauthorized)
                 return new DeviceManagementStatus(false, current.Relay.EnrollmentSuppressed, currentId, [],
-                    "The control plane rejected this device credential. Remove this device and enroll it again.");
+                    "The control plane rejected this device credential. Remove this device and enroll it again.", current.Relay.AccountEmail);
 
             if (!response.IsSuccessStatusCode)
             {
                 var detail = await ReadResponseDetailAsync(response, ct);
                 var message = $"Control-plane device lookup {requestPath} returned {(int)response.StatusCode} ({response.ReasonPhrase}){detail}.";
                 logger.LogWarning("{Message}", message);
-                return new DeviceManagementStatus(true, current.Relay.EnrollmentSuppressed, currentId, [], message);
+                return new DeviceManagementStatus(true, current.Relay.EnrollmentSuppressed, currentId, [], message, current.Relay.AccountEmail);
             }
 
             var devices = await response.Content.ReadFromJsonAsync<List<ManagedDevice>>(Json, ct) ?? [];
-            return new DeviceManagementStatus(true, current.Relay.EnrollmentSuppressed, currentId, devices);
+            return new DeviceManagementStatus(true, current.Relay.EnrollmentSuppressed, currentId, devices, AccountEmail: current.Relay.AccountEmail);
         }
         catch (HttpRequestException ex)
         {
             var message = $"Could not reach the MateMCP control plane for {requestPath}: {ex.Message}";
             logger.LogWarning(ex, "Device management lookup failed for {RequestPath}.", requestPath);
-            return new DeviceManagementStatus(true, current.Relay.EnrollmentSuppressed, currentId, [], message);
+            return new DeviceManagementStatus(true, current.Relay.EnrollmentSuppressed, currentId, [], message, current.Relay.AccountEmail);
         }
     }
 
@@ -100,14 +100,67 @@ public sealed class DeviceManagementService(
         response.EnsureSuccessStatusCode();
     }
 
-    public void EnableEnrollment()
+    public async Task<DeviceApiKeyIssue> CreateApiKeyAsync(string targetDeviceId, CancellationToken ct)
     {
-        var current = options.CurrentValue;
-        if (!string.IsNullOrWhiteSpace(current.Relay.DeviceId))
-            throw new InvalidOperationException("Remove the current device before starting a new enrollment.");
-        enrollmentState.EnableEnrollment();
+        var (agentId, client) = await CreateManagementClientAsync(ct);
+        using (client)
+        using (var response = await client.PostAsync(ApiKeyPath(agentId, targetDeviceId), null, ct))
+        {
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadFromJsonAsync<DeviceApiKeyIssue>(Json, ct)
+                ?? throw new InvalidOperationException("The Control Plane returned an empty API-key response.");
+        }
     }
 
+    public async Task<DeviceApiKeyIssue> RenewApiKeyAsync(string targetDeviceId, CancellationToken ct)
+    {
+        var (agentId, client) = await CreateManagementClientAsync(ct);
+        using (client)
+        using (var response = await client.PostAsync(ApiKeyPath(agentId, targetDeviceId) + "/renew", null, ct))
+        {
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadFromJsonAsync<DeviceApiKeyIssue>(Json, ct)
+                ?? throw new InvalidOperationException("The Control Plane returned an empty API-key response.");
+        }
+    }
+
+    public async Task RevokeApiKeyAsync(string targetDeviceId, CancellationToken ct)
+    {
+        var (agentId, client) = await CreateManagementClientAsync(ct);
+        using (client)
+        using (var response = await client.PostAsync(ApiKeyPath(agentId, targetDeviceId) + "/revoke", null, ct))
+            response.EnsureSuccessStatusCode();
+    }
+
+    public async Task DeleteApiKeyAsync(string targetDeviceId, CancellationToken ct)
+    {
+        var (agentId, client) = await CreateManagementClientAsync(ct);
+        using (client)
+        using (var response = await client.DeleteAsync(ApiKeyPath(agentId, targetDeviceId), ct))
+            response.EnsureSuccessStatusCode();
+    }
+
+    private async Task<(string AgentId, HttpClient Client)> CreateManagementClientAsync(CancellationToken ct)
+    {
+        var current = options.CurrentValue;
+        var currentId = current.Relay.DeviceId;
+        if (string.IsNullOrWhiteSpace(currentId))
+            throw new InvalidOperationException("This Agent is not enrolled.");
+
+        var credential = await credentials.GetAsync(currentId, ct);
+        if (string.IsNullOrWhiteSpace(credential))
+            throw new InvalidOperationException("This Agent has no relay credential. Re-enroll it before managing API keys.");
+
+        return (currentId, CreateClient(current, credential));
+    }
+
+    private static string ApiKeyPath(string agentId, string targetDeviceId)
+    {
+        if (string.IsNullOrWhiteSpace(targetDeviceId))
+            throw new ArgumentException("A target device ID is required.", nameof(targetDeviceId));
+
+        return $"api/agents/{Uri.EscapeDataString(agentId)}/devices/{Uri.EscapeDataString(targetDeviceId)}/api-key";
+    }
     private HttpClient CreateClient(MateOptions current, string credential)
     {
         var client = clients.CreateClient();
@@ -132,12 +185,15 @@ public sealed class DeviceManagementService(
     }
 }
 
+public sealed record DeviceApiKeyIssue(string ApiKey, DateTimeOffset CreatedAt);
+
 public sealed record DeviceManagementStatus(
     bool Enrolled,
     bool EnrollmentSuppressed,
     string? CurrentDeviceId,
     IReadOnlyList<ManagedDevice> Devices,
-    string? UpstreamError = null);
+    string? UpstreamError = null,
+    string? AccountEmail = null);
 
 public sealed record ManagedDevice(
     string Id,
@@ -146,5 +202,9 @@ public sealed record ManagedDevice(
     string Status,
     DateTimeOffset CreatedAt,
     DateTimeOffset? LastSeenAt,
+    DateTimeOffset? LastUsedAt,
     string McpUrl,
-    bool IsCurrent);
+    bool IsCurrent,
+    string ApiKeyStatus = "none",
+    DateTimeOffset? ApiKeyCreatedAt = null,
+    DateTimeOffset? ApiKeyLastUsedAt = null);

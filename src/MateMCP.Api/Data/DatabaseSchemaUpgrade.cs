@@ -1,3 +1,5 @@
+using System.Data;
+using MateMCP.Api;
 using Microsoft.EntityFrameworkCore;
 
 namespace MateMCP.Api.Data;
@@ -72,6 +74,275 @@ public static class DatabaseSchemaUpgrade
         }
 
         throw new InvalidOperationException("Unsupported database provider for schema upgrade.");
+    }
+
+    public static async Task EnsureAgentLastUsedAsync(
+        ControlPlaneDbContext db,
+        string provider,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.Equals(provider, "sqlite", StringComparison.OrdinalIgnoreCase))
+        {
+            var connection = db.Database.GetDbConnection();
+            var shouldClose = connection.State != ConnectionState.Open;
+            if (shouldClose)
+                await db.Database.OpenConnectionAsync(cancellationToken);
+
+            try
+            {
+                var columnExists = false;
+                await using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = "PRAGMA table_info('Agents');";
+                    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                    while (await reader.ReadAsync(cancellationToken))
+                    {
+                        if (string.Equals(reader.GetString(1), "LastUsedAt", StringComparison.OrdinalIgnoreCase))
+                        {
+                            columnExists = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!columnExists)
+                {
+                    await db.Database.ExecuteSqlRawAsync(
+                        "ALTER TABLE \"Agents\" ADD COLUMN \"LastUsedAt\" TEXT NULL;",
+                        cancellationToken);
+                    await BackfillAgentLastUsedAsync(db, cancellationToken);
+                }
+            }
+            finally
+            {
+                if (shouldClose)
+                    await db.Database.CloseConnectionAsync();
+            }
+
+            return;
+        }
+
+        if (string.Equals(provider, "sqlserver", StringComparison.OrdinalIgnoreCase))
+        {
+            var connection = db.Database.GetDbConnection();
+            var shouldClose = connection.State != ConnectionState.Open;
+            if (shouldClose)
+                await db.Database.OpenConnectionAsync(cancellationToken);
+
+            try
+            {
+                bool columnExists;
+                await using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = "SELECT CASE WHEN COL_LENGTH(N'dbo.Agents', N'LastUsedAt') IS NULL THEN 0 ELSE 1 END;";
+                    var result = await command.ExecuteScalarAsync(cancellationToken);
+                    columnExists = Convert.ToInt32(result) != 0;
+                }
+
+                if (!columnExists)
+                {
+                    await db.Database.ExecuteSqlRawAsync(
+                        "ALTER TABLE [dbo].[Agents] ADD [LastUsedAt] datetimeoffset NULL;",
+                        cancellationToken);
+                    await BackfillAgentLastUsedAsync(db, cancellationToken);
+                }
+            }
+            finally
+            {
+                if (shouldClose)
+                    await db.Database.CloseConnectionAsync();
+            }
+
+            return;
+        }
+
+        throw new InvalidOperationException("Unsupported database provider for schema upgrade.");
+    }
+
+    private static async Task BackfillAgentLastUsedAsync(
+        ControlPlaneDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var agents = await db.Agents.ToListAsync(cancellationToken);
+        if (agents.Count == 0)
+            return;
+
+        var agentsById = agents.ToDictionary(x => x.Id);
+        var pendingAgentIds = agentsById.Keys.ToHashSet();
+
+        // Retention caps this stream at 500 runtime events per device; audit Id keeps ordering SQLite-safe.
+        await foreach (var request in db.AuditEvents
+            .Where(x => x.EventType == "runtime.request" && x.AgentDeviceId != null)
+            .OrderByDescending(x => x.Id)
+            .AsNoTracking()
+            .AsAsyncEnumerable()
+            .WithCancellation(cancellationToken))
+        {
+            var agentId = request.AgentDeviceId!.Value;
+            if (!pendingAgentIds.Contains(agentId))
+                continue;
+
+            var entry = AgentActivityEndpoints.ToEntry(request);
+            if (entry?.Status != "success")
+                continue;
+
+            agentsById[agentId].LastUsedAt = entry.CreatedAt;
+            pendingAgentIds.Remove(agentId);
+            if (pendingAgentIds.Count == 0)
+                break;
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    public static async Task EnsureAgentApiKeysAsync(
+        ControlPlaneDbContext db,
+        string provider,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.Equals(provider, "sqlite", StringComparison.OrdinalIgnoreCase))
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                """
+                CREATE TABLE IF NOT EXISTS "AgentApiKeys" (
+                    "Id" TEXT NOT NULL CONSTRAINT "PK_AgentApiKeys" PRIMARY KEY,
+                    "AgentDeviceId" TEXT NOT NULL,
+                    "KeyId" TEXT NOT NULL,
+                    "KeyHash" TEXT NOT NULL,
+                    "CreatedAt" TEXT NOT NULL,
+                    "LastUsedAt" TEXT NULL,
+                    "RevokedAt" TEXT NULL,
+                    CONSTRAINT "FK_AgentApiKeys_Agents_AgentDeviceId"
+                        FOREIGN KEY ("AgentDeviceId") REFERENCES "Agents" ("Id") ON DELETE CASCADE
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS "IX_AgentApiKeys_KeyId"
+                    ON "AgentApiKeys" ("KeyId");
+                CREATE UNIQUE INDEX IF NOT EXISTS "IX_AgentApiKeys_AgentDeviceId"
+                    ON "AgentApiKeys" ("AgentDeviceId");
+                """,
+                cancellationToken);
+            return;
+        }
+
+        if (string.Equals(provider, "sqlserver", StringComparison.OrdinalIgnoreCase))
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                """
+                IF OBJECT_ID(N'dbo.AgentApiKeys', N'U') IS NULL
+                BEGIN
+                    CREATE TABLE [dbo].[AgentApiKeys] (
+                        [Id] uniqueidentifier NOT NULL,
+                        [AgentDeviceId] uniqueidentifier NOT NULL,
+                        [KeyId] nvarchar(32) NOT NULL,
+                        [KeyHash] nvarchar(64) NOT NULL,
+                        [CreatedAt] datetimeoffset NOT NULL,
+                        [LastUsedAt] datetimeoffset NULL,
+                        [RevokedAt] datetimeoffset NULL,
+                        CONSTRAINT [PK_AgentApiKeys] PRIMARY KEY ([Id]),
+                        CONSTRAINT [FK_AgentApiKeys_Agents_AgentDeviceId]
+                            FOREIGN KEY ([AgentDeviceId]) REFERENCES [dbo].[Agents] ([Id]) ON DELETE CASCADE
+                    );
+                END;
+
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_AgentApiKeys_KeyId' AND [object_id] = OBJECT_ID(N'dbo.AgentApiKeys'))
+                    CREATE UNIQUE INDEX [IX_AgentApiKeys_KeyId] ON [dbo].[AgentApiKeys] ([KeyId]);
+
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_AgentApiKeys_AgentDeviceId' AND [object_id] = OBJECT_ID(N'dbo.AgentApiKeys'))
+                    CREATE UNIQUE INDEX [IX_AgentApiKeys_AgentDeviceId]
+                        ON [dbo].[AgentApiKeys] ([AgentDeviceId]);
+                """,
+                cancellationToken);
+            return;
+        }
+
+        throw new InvalidOperationException("Unsupported database provider for API-key schema upgrade.");
+    }
+    public static async Task EnsureNativeEnrollmentAsync(
+        ControlPlaneDbContext db,
+        string provider,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.Equals(provider, "sqlite", StringComparison.OrdinalIgnoreCase))
+        {
+            var connection = db.Database.GetDbConnection();
+            var shouldClose = connection.State != ConnectionState.Open;
+            if (shouldClose)
+                await db.Database.OpenConnectionAsync(cancellationToken);
+
+            try
+            {
+                var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                await using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = "PRAGMA table_info('Enrollments');";
+                    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                    while (await reader.ReadAsync(cancellationToken))
+                        columns.Add(reader.GetString(1));
+                }
+
+                var missingColumns = new (string Name, string Sql)[]
+                {
+                    ("NativeRequestHash", """ALTER TABLE "Enrollments" ADD COLUMN "NativeRequestHash" TEXT NULL;"""),
+                    ("NativeCodeChallenge", """ALTER TABLE "Enrollments" ADD COLUMN "NativeCodeChallenge" TEXT NULL;"""),
+                    ("NativeCallbackUri", """ALTER TABLE "Enrollments" ADD COLUMN "NativeCallbackUri" TEXT NULL;"""),
+                    ("NativeStateHash", """ALTER TABLE "Enrollments" ADD COLUMN "NativeStateHash" TEXT NULL;"""),
+                    ("RecoverAgentId", """ALTER TABLE "Enrollments" ADD COLUMN "RecoverAgentId" TEXT NULL;"""),
+                    ("NativeAuthorizationCodeHash", """ALTER TABLE "Enrollments" ADD COLUMN "NativeAuthorizationCodeHash" TEXT NULL;"""),
+                    ("NativeAuthorizationCodeExpiresAt", """ALTER TABLE "Enrollments" ADD COLUMN "NativeAuthorizationCodeExpiresAt" TEXT NULL;""")
+                };
+
+                foreach (var column in missingColumns.Where(x => !columns.Contains(x.Name)))
+                    await db.Database.ExecuteSqlRawAsync(column.Sql, cancellationToken);
+
+                await db.Database.ExecuteSqlRawAsync(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS "IX_Enrollments_NativeRequestHash"
+                        ON "Enrollments" ("NativeRequestHash") WHERE "NativeRequestHash" IS NOT NULL;
+                    CREATE UNIQUE INDEX IF NOT EXISTS "IX_Enrollments_NativeAuthorizationCodeHash"
+                        ON "Enrollments" ("NativeAuthorizationCodeHash") WHERE "NativeAuthorizationCodeHash" IS NOT NULL;
+                    """,
+                    cancellationToken);
+            }
+            finally
+            {
+                if (shouldClose)
+                    await db.Database.CloseConnectionAsync();
+            }
+
+            return;
+        }
+
+        if (string.Equals(provider, "sqlserver", StringComparison.OrdinalIgnoreCase))
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                """
+                IF COL_LENGTH(N'dbo.Enrollments', N'NativeRequestHash') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [NativeRequestHash] nvarchar(64) NULL;
+                IF COL_LENGTH(N'dbo.Enrollments', N'NativeCodeChallenge') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [NativeCodeChallenge] nvarchar(64) NULL;
+                IF COL_LENGTH(N'dbo.Enrollments', N'NativeCallbackUri') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [NativeCallbackUri] nvarchar(256) NULL;
+                IF COL_LENGTH(N'dbo.Enrollments', N'NativeStateHash') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [NativeStateHash] nvarchar(64) NULL;
+                IF COL_LENGTH(N'dbo.Enrollments', N'RecoverAgentId') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [RecoverAgentId] nvarchar(64) NULL;
+                IF COL_LENGTH(N'dbo.Enrollments', N'NativeAuthorizationCodeHash') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [NativeAuthorizationCodeHash] nvarchar(64) NULL;
+                IF COL_LENGTH(N'dbo.Enrollments', N'NativeAuthorizationCodeExpiresAt') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [NativeAuthorizationCodeExpiresAt] datetimeoffset NULL;
+
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_Enrollments_NativeRequestHash' AND [object_id] = OBJECT_ID(N'dbo.Enrollments'))
+                    CREATE UNIQUE INDEX [IX_Enrollments_NativeRequestHash]
+                        ON [dbo].[Enrollments] ([NativeRequestHash]) WHERE [NativeRequestHash] IS NOT NULL;
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_Enrollments_NativeAuthorizationCodeHash' AND [object_id] = OBJECT_ID(N'dbo.Enrollments'))
+                    CREATE UNIQUE INDEX [IX_Enrollments_NativeAuthorizationCodeHash]
+                        ON [dbo].[Enrollments] ([NativeAuthorizationCodeHash]) WHERE [NativeAuthorizationCodeHash] IS NOT NULL;
+                """,
+                cancellationToken);
+            return;
+        }
+
+        throw new InvalidOperationException("Unsupported database provider for native enrollment schema upgrade.");
     }
 
     public static async Task EnsureRuntimeLimitPoliciesAsync(

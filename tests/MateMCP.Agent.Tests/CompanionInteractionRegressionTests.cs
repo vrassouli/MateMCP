@@ -1,7 +1,39 @@
+using MateMCP.Agent.Companion.Services;
+
 namespace MateMCP.Agent.Tests;
 
 public sealed class CompanionInteractionRegressionTests
 {
+    [Fact]
+    public void Companion_exposes_one_time_per_device_api_key_link_management_without_persisting_the_secret()
+    {
+        var root = FindRepositoryRoot();
+        var devicesPanel = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "DevicesPanel.razor"));
+        var apiKeyPanel = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "DeviceApiKeyPanel.razor"));
+        var companionClient = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Services", "AgentApiClient.cs"));
+        var deviceService = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent", "Relay", "DeviceManagementService.cs"));
+        var agentProgram = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent", "Program.cs"));
+
+        Assert.Contains("<DeviceApiKeyPanel Device=\"CurrentDevice\"", devicesPanel, StringComparison.Ordinal);
+        Assert.Contains("<DeviceApiKeyPanel Device=\"device\"", devicesPanel, StringComparison.Ordinal);
+        Assert.Contains("Api.CreateDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Api.RenewDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Api.RevokeDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Api.DeleteDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Uri.EscapeDataString(result.ApiKey)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Clipboard.Default.SetTextAsync(IssuedUrl)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("The secret is shown only when a key is created or renewed.", apiKeyPanel, StringComparison.Ordinal);
+        Assert.DoesNotContain("localStorage", apiKeyPanel, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("sessionStorage", apiKeyPanel, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("CreateApiKeyAsync", deviceService, StringComparison.Ordinal);
+        Assert.Contains("RenewApiKeyAsync", deviceService, StringComparison.Ordinal);
+        Assert.Contains("RevokeApiKeyAsync", deviceService, StringComparison.Ordinal);
+        Assert.Contains("DeleteApiKeyAsync", deviceService, StringComparison.Ordinal);
+        Assert.Contains("/devices/{deviceId}/api-key/renew", agentProgram, StringComparison.Ordinal);
+        Assert.Contains("/devices/{deviceId}/api-key/revoke", agentProgram, StringComparison.Ordinal);
+        Assert.Contains("CreateDeviceApiKeyAsync", companionClient, StringComparison.Ordinal);
+        Assert.Contains("context.Response.Headers.CacheControl = \"no-store\"", agentProgram, StringComparison.Ordinal);
+    }
     [Fact]
     public void Companion_navigation_uses_zero_hidden_badges_for_approval_and_active_shell_counts()
     {
@@ -201,6 +233,32 @@ public sealed class CompanionInteractionRegressionTests
         Assert.Contains("if (!follow) return", index, StringComparison.Ordinal);
         Assert.Contains("terminal.scrollTop = terminal.scrollHeight", index, StringComparison.Ordinal);
         Assert.Contains("new MutationObserver", index, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Companion_devices_show_per_device_last_used_and_refresh_it_with_the_existing_device_poll()
+    {
+        var root = FindRepositoryRoot();
+        var panel = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "DevicesPanel.razor"));
+        var companionClient = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Services", "AgentApiClient.cs"));
+        var agentService = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent", "Relay", "DeviceManagementService.cs"));
+
+        Assert.Contains("@DeviceTimestampFormatter.FormatLastUsed(CurrentDevice.LastUsedAt)", panel, StringComparison.Ordinal);
+        Assert.Contains("@DeviceTimestampFormatter.FormatLastUsed(device.LastUsedAt)", panel, StringComparison.Ordinal);
+        Assert.Contains("DateTimeOffset? LastUsedAt", companionClient, StringComparison.Ordinal);
+        Assert.Contains("DateTimeOffset? LastUsedAt", agentService, StringComparison.Ordinal);
+        Assert.Contains("TimeSpan.FromSeconds(5)", panel, StringComparison.Ordinal);
+        Assert.Contains("await RefreshAsync(ct);", panel, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Companion_last_used_formatter_handles_never_used_and_known_local_timestamps()
+    {
+        Assert.Equal("Never used", DeviceTimestampFormatter.FormatLastUsed(null));
+        Assert.Equal("Never used", DeviceTimestampFormatter.FormatLastUsed(DateTimeOffset.MinValue));
+
+        var timestamp = new DateTimeOffset(2026, 12, 27, 9, 15, 0, TimeSpan.FromHours(3.5));
+        Assert.Equal($"Last used {timestamp.LocalDateTime:g}", DeviceTimestampFormatter.FormatLastUsed(timestamp));
     }
 
     [Fact]
@@ -463,6 +521,43 @@ public sealed class CompanionInteractionRegressionTests
         Assert.Contains("/usr/bin/security", store, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void First_run_companion_uses_native_sign_in_and_keeps_the_app_usable_without_an_account()
+    {
+        var root = FindRepositoryRoot();
+        var main = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "Main.razor"));
+        var welcome = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "WelcomePanel.razor"));
+        var devices = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "DevicesPanel.razor"));
+        var client = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Services", "AgentApiClient.cs"));
+        var agentProgram = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent", "Program.cs"));
+        var enrollment = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent", "Relay", "NativeEnrollmentService.cs"));
+
+        Assert.Contains("@if (NeedsWelcome)", main, StringComparison.Ordinal);
+        Assert.Contains("<WelcomePanel OnContinue=", main, StringComparison.Ordinal);
+        Assert.Contains("Preferences.Default.Get(WelcomeDismissedPreference, false)", main, StringComparison.Ordinal);
+        Assert.Contains("Preferences.Default.Set(WelcomeDismissedPreference, true)", main, StringComparison.Ordinal);
+        Assert.DoesNotContain("OpenSignInAgainAsync", welcome, StringComparison.Ordinal);
+        Assert.Contains("CancelNativeEnrollmentAsync", welcome, StringComparison.Ordinal);
+        Assert.Contains("account-status-banner", main, StringComparison.Ordinal);
+        Assert.Contains("DeviceMcpUrl", main, StringComparison.Ordinal);
+        Assert.Contains("CopyDeviceMcpUrlAsync", main, StringComparison.Ordinal);
+        Assert.Contains("Clipboard.Default.SetTextAsync", main, StringComparison.Ordinal);
+        Assert.Contains("Copy this URL into your AI client", main, StringComparison.Ordinal);
+        Assert.Contains("Continue without signing in", welcome, StringComparison.Ordinal);
+        Assert.Contains("StartNativeEnrollmentAsync", welcome, StringComparison.Ordinal);
+        Assert.Contains("Browser.Default.OpenAsync", welcome, StringComparison.Ordinal);
+        Assert.Contains("GetStatusAsync", welcome, StringComparison.Ordinal);
+        Assert.DoesNotContain("DeviceCode", welcome, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Approve Device", welcome, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("StartNativeEnrollmentAsync", devices, StringComparison.Ordinal);
+        Assert.DoesNotContain("EnableEnrollmentAsync", devices, StringComparison.Ordinal);
+        Assert.Contains("devices/enrollment/start", client, StringComparison.Ordinal);
+        Assert.Contains("NativeEnrollmentService", agentProgram, StringComparison.Ordinal);
+        Assert.DoesNotContain("AddHostedService<EnrollmentService>", agentProgram, StringComparison.Ordinal);
+        Assert.Contains("UseUrls(\"http://127.0.0.1:0\")", enrollment, StringComparison.Ordinal);
+        Assert.Contains("CodeVerifier", enrollment, StringComparison.Ordinal);
+        Assert.Contains("127.0.0.1", enrollment, StringComparison.Ordinal);
+    }
     private static string FindRepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

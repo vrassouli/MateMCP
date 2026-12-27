@@ -25,7 +25,17 @@ public sealed class PublicSiteTests : IClassFixture<WebApplicationFactory<Progra
         Assert.Contains("id=\"how-it-works\"", html, StringComparison.Ordinal);
         Assert.DoesNotContain("https://api.matemcp.com/register", html, StringComparison.Ordinal);
         Assert.Contains("https://api.matemcp.com/login", html, StringComparison.Ordinal);
-        Assert.Contains("https://github.com/vrassouli/MateMCP#install--upgrade-matemcp-desktop", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"download\"", html, StringComparison.Ordinal);
+        Assert.Contains("MateMCP-Desktop-win-x64.zip", html, StringComparison.Ordinal);
+        Assert.Contains("MateMCP-Desktop-macos-arm64.tar.gz", html, StringComparison.Ordinal);
+        Assert.Contains("bootstrap-windows.ps1 | iex", html, StringComparison.Ordinal);
+        Assert.Contains("bootstrap-macos.sh | bash", html, StringComparison.Ordinal);
+        Assert.Contains("Download MateMCP Desktop", html, StringComparison.Ordinal);
+        Assert.Contains("sign in with your existing MateMCP account", html, StringComparison.Ordinal);
+        Assert.Contains("create one with Google or another enabled provider", html, StringComparison.Ordinal);
+        Assert.Contains("no device code or manual approval URL is required", html, StringComparison.Ordinal);
+        Assert.Contains("copy the device MCP URL into your AI client and complete its OAuth authorization", html, StringComparison.Ordinal);
+        Assert.Contains("href=\"https://github.com/vrassouli/MateMCP\" rel=\"noopener noreferrer\">Explore the source", html, StringComparison.Ordinal);
         Assert.Contains("rel=\"canonical\" href=\"https://matemcp.com/\"", html, StringComparison.Ordinal);
         Assert.Contains("property=\"og:title\"", html, StringComparison.Ordinal);
         Assert.Contains("<script src=\"/analytics.js\" defer></script>", html, StringComparison.Ordinal);

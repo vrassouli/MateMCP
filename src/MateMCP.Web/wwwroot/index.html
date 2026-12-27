@@ -39,10 +39,11 @@
         <a href="#product">Product</a>
         <a href="#security">Security</a>
         <a href="#how-it-works">How it works</a>
+        <a href="#download">Download</a>
         <a href="https://github.com/vrassouli/MateMCP">GitHub</a>
         <div class="nav-actions">
           <a class="button button-ghost button-small" href="https://api.matemcp.com/login">Sign in</a>
-          <a class="button button-primary button-small" href="https://api.matemcp.com/login">Get started</a>
+          <a class="button button-primary button-small" href="#download">Download MateMCP Desktop</a>
         </div>
       </nav>
     </div>
@@ -57,13 +58,13 @@
           <h1>Your agent hit a limit? <span class="text-gradient">Keep working.</span></h1>
           <p class="hero-lede">When built-in coding or agent tools hit their usage limits but your AI chat is still available, MateMCP gives that conversation a controlled path to your own computers and projects — so useful work can keep moving.</p>
           <div class="hero-actions">
-            <a class="button button-primary button-large" href="https://api.matemcp.com/login">
-              Get started
+            <a class="button button-primary button-large" href="#download">
+              Download MateMCP Desktop
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11m-4-4 4 4-4 4"/></svg>
             </a>
-            <a class="button button-secondary button-large" href="https://github.com/vrassouli/MateMCP">
+            <a class="button button-secondary button-large" href="https://api.matemcp.com/login">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.88c-2.78.6-3.37-1.18-3.37-1.18-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.35 1.09 2.92.83.09-.65.35-1.09.64-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.03A9.58 9.58 0 0 1 12 6.48c.85 0 1.7.11 2.5.34 1.91-1.3 2.75-1.03 2.75-1.03.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.86V21c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>
-              View on GitHub
+              Sign in
             </a>
           </div>
           <div class="hero-proof" aria-label="Platform highlights">
@@ -290,22 +291,32 @@
       </div>
     </section>
 
-    <section class="section platforms">
+    <section class="section platforms" id="download">
       <div class="shell">
-        <div class="platform-card">
-          <div>
-            <div class="eyebrow">Meet your machines where they are</div>
-            <h2>One workflow across macOS and Windows.</h2>
-            <p>Install the Companion on the computers you want AI to work with, then manage access from one account.</p><div class="platform-actions"><a class="button button-primary" href="https://github.com/vrassouli/MateMCP#install--upgrade-matemcp-desktop">Install MateMCP Desktop</a><a class="button button-secondary" href="https://github.com/vrassouli/MateMCP#documentation">Read documentation</a></div>
-          </div>
-          <div class="platform-list">
-            <div><span class="platform-icon">⌘</span><strong>macOS</strong><small>Companion + local Agent</small></div>
-            <div><span class="platform-icon windows-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>Windows</strong><small>Companion + local Agent</small></div>
-          </div>
+        <div class="section-heading compact">
+          <div class="eyebrow">Start with your computer</div>
+          <h2>Install MateMCP Desktop.</h2>
+          <p>Download the Companion and local Agent together. After installation, open Companion and sign in to connect this device to your account.</p>
         </div>
+        <div class="download-grid">
+          <article class="download-card">
+            <div class="download-platform"><span class="platform-icon windows-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong>Windows</strong><small>Windows 10/11 · x64</small></div></div>
+            <p>Install MateMCP Desktop with PowerShell. The installer downloads and configures the Agent and Companion.</p>
+            <pre class="install-command"><code>irm https://raw.githubusercontent.com/vrassouli/MateMCP/main/scripts/bootstrap-windows.ps1 | iex</code></pre>
+            <a class="button button-primary download-button" href="https://github.com/vrassouli/MateMCP/releases/download/agent-latest/MateMCP-Desktop-win-x64.zip" rel="noopener noreferrer">Download Windows package <span aria-hidden="true">↓</span></a>
+            <small class="download-note">Manual package · ZIP · x64</small>
+          </article>
+          <article class="download-card">
+            <div class="download-platform"><span class="platform-icon" aria-hidden="true">⌘</span><div><strong>macOS</strong><small>Apple Silicon · arm64</small></div></div>
+            <p>Install MateMCP Desktop with Terminal. The installer downloads and configures the Agent and Companion.</p>
+            <pre class="install-command"><code>curl -fsSL https://raw.githubusercontent.com/vrassouli/MateMCP/main/scripts/bootstrap-macos.sh | bash</code></pre>
+            <a class="button button-primary download-button" href="https://github.com/vrassouli/MateMCP/releases/download/agent-latest/MateMCP-Desktop-macos-arm64.tar.gz" rel="noopener noreferrer">Download macOS package <span aria-hidden="true">↓</span></a>
+            <small class="download-note">Manual package · TAR.GZ · Apple Silicon</small>
+          </article>
+        </div>
+        <p class="download-help">After installation, open MateMCP Companion and choose <strong>Log in</strong>. In your browser, sign in with your existing MateMCP account or create one with Google or another enabled provider. Companion connects this computer automatically; no device code or manual approval URL is required. Then copy the device MCP URL into your AI client and complete its OAuth authorization. <a href="https://github.com/vrassouli/MateMCP/releases/tag/agent-latest" rel="noopener noreferrer">View release details</a>.</p>
       </div>
     </section>
-
     <section class="section cta-section">
       <div class="shell">
         <div class="cta-card">
@@ -315,8 +326,8 @@
           <h2>Do not let a built-in agent limit end the session.</h2>
           <p>Connect a device, choose what your AI can access, and continue from the chat you already use — with your machines and your approval rules.</p>
           <div class="hero-actions centered-actions">
-            <a class="button button-primary button-large" href="https://api.matemcp.com/login">Get started</a>
-            <a class="button button-secondary button-large" href="https://github.com/vrassouli/MateMCP">Explore the source</a>
+            <a class="button button-primary button-large" href="#download">Download MateMCP Desktop</a>
+            <a class="button button-secondary button-large" href="https://github.com/vrassouli/MateMCP" rel="noopener noreferrer">Explore the source</a>
           </div>
         </div>
       </div>
