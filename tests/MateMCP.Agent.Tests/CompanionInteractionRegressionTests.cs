@@ -540,9 +540,9 @@ public sealed class CompanionInteractionRegressionTests
         Assert.Contains("CancelNativeEnrollmentAsync", welcome, StringComparison.Ordinal);
         Assert.Contains("account-status-banner", main, StringComparison.Ordinal);
         Assert.Contains("DeviceMcpUrl", main, StringComparison.Ordinal);
-        Assert.Contains("CopyMcpUrlAsync", main, StringComparison.Ordinal);
+        Assert.Contains("CopyDeviceMcpUrlAsync", main, StringComparison.Ordinal);
         Assert.Contains("Clipboard.Default.SetTextAsync", main, StringComparison.Ordinal);
-        Assert.Contains("Add this URL to your AI client", main, StringComparison.Ordinal);
+        Assert.Contains("Copy this URL into your AI client", main, StringComparison.Ordinal);
         Assert.Contains("Continue without signing in", welcome, StringComparison.Ordinal);
         Assert.Contains("StartNativeEnrollmentAsync", welcome, StringComparison.Ordinal);
         Assert.Contains("Browser.Default.OpenAsync", welcome, StringComparison.Ordinal);
