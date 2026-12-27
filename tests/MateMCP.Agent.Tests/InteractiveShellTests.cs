@@ -1,6 +1,7 @@
 using System.Text.Json;
 using MateMCP.Agent.Audit;
 using MateMCP.Agent.Configuration;
+using MateMCP.Agent.Context;
 using MateMCP.Agent.Projects;
 using MateMCP.Agent.Security;
 using MateMCP.Agent.Tools;
@@ -193,6 +194,24 @@ public sealed class InteractiveShellTests
         Assert.True(final.Output.Length <= 4096);
     }
 
+    [Fact]
+    public async Task Shell_sessions_are_owned_by_one_oauth_client_and_logical_session()
+    {
+        await using var manager = CreateManager();
+        var chatGpt = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "chat-session-1", "request-1", "operation-1", true);
+        var gemini = new AgentRequestContext("mcp_gemini", "Gemini", "gemini-session-1", "request-2", "operation-2", true);
+        var started = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None, chatGpt);
+
+        Assert.Single(manager.List(chatGpt));
+        Assert.Empty(manager.List(gemini));
+        Assert.Throws<UnauthorizedAccessException>(() => manager.Read(started.SessionId, 0, gemini));
+        Assert.Throws<UnauthorizedAccessException>(() => manager.GetCommand(started.SessionId, gemini));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            manager.WriteAsync(started.SessionId, "must-not-reach-shell", true, CancellationToken.None, gemini));
+        Assert.Throws<UnauthorizedAccessException>(() => manager.Close(started.SessionId, gemini));
+
+        Assert.True(manager.Close(started.SessionId, chatGpt));
+    }
     private static InteractiveShellSessionManager CreateManager(int maxSessions = 4, int idleSeconds = 30, int lifetimeSeconds = 30, int maxOutputChars = 100_000)
     {
         var options = new MateOptions

@@ -12,6 +12,7 @@ MateMCP ships one Agent application for macOS and Windows. Supported Agent capab
 | Built-in web research (Bing search, DuckDuckGo Lite fallback, direct public-page reader) | Shared Agent implementation | Shared Agent implementation | WebResearchService/WebPageReader tests plus macOS/Windows Agent build/package CI; outbound internet access is required |
 | Project-scoped filesystem metadata and bounded UTF-8 range reads (filesystem_stat, filesystem_list metadata, filesystem_read byte offsets) | Shared Agent implementation | Shared Agent implementation | FileSystemToolsTests plus macOS/Windows Agent build/package CI |
 | Generic interactive terminal sessions | PTY via shared `shell_session_*` MCP tools | ConPTY via shared `shell_session_*` MCP tools | Shared interactive-shell tests plus real SSH password-authentication integration test through the generic API |
+| Multi-client MCP isolation (approvals, shell sessions, browser/desktop lease, activity attribution) | Shared Agent implementation | Shared Agent implementation | Signed Relay client/grant identity context; session approvals and shell sessions scoped by OAuth grant plus MCP session; browser/desktop protected by a per-Agent exclusive lease with explicit release and five-minute idle expiry; Agent/Relay/API tests and Companion build |
 | Desktop visual inspection (`screen_list`, `window_list`, `screen_capture`) | CoreGraphics/Quartz discovery and `screencapture`; requires macOS Screen Recording permission for pixels | Win32 discovery and signed-in desktop capture with per-monitor DPI awareness | Shared tool-contract tests plus Windows/macOS build/package jobs; real packaged screenshot verification remains required before #126 is closed |
 | Native actionable approval notifications | Notification Center actions | Windows App SDK notifications when supported; unpackaged Win32 toast fallback otherwise | Companion build plus notification fallback regression coverage; real desktop field verification remains required after packaging changes |
 | Named secret management | macOS Keychain | Windows Credential Manager | Platform credential-store integration test |
@@ -31,6 +32,14 @@ MateMCP ships one Agent application for macOS and Windows. Supported Agent capab
 
 The PTY/ConPTY session API is intentionally protocol-agnostic. SSH, FTP clients, database shells, package managers, REPLs, `sudo`, and other interactive CLI programs must use the same generic `shell_session_start` → `shell_session_read` → `shell_session_write` / `shell_session_send_secret` → `shell_session_close` flow. Platform parity must be solved inside the shared terminal implementation, not by publishing OS- or protocol-specific MCP tools.
 
+## Multi-client isolation
+
+- Relay derives a stable client key from the validated OAuth principal and authorization grant. It signs the client key, display name, MCP logical session ID, request ID, and operation ID for the Agent. The Agent rejects missing/invalid internal signatures and does not treat caller-supplied headers as identity proof.
+- AllowSession approval decisions are scoped to the owning client key and MCP session. Persistent AllowAlways policies deliberately remain Agent-wide; this change does not silently reinterpret their existing semantics.
+- Every interactive shell session is bound to the client key and MCP session that created it. Read, write, secret injection, command inspection, and close enforce that ownership. Companion local management remains a trusted local control path.
+- Browser automation and native Computer Use share one per-Agent exclusive interactive lease because they use shared browser/desktop state. The lease is owned by one client/session, renews on use, expires after five minutes of inactivity, and can be explicitly released with computer_use_release. Companion shows the owning client; local Stop overrides every remote lease.
+- Runtime activity includes the validated client display name and bounded MCP session identifier, alongside method/tool name and safe outcome metadata. MCP arguments, command text, request/response bodies, credentials, and secrets remain excluded.
+- Per-client configurable request/concurrency/rate quotas and an administrative limits UI remain separate follow-up work; do not claim those controls are implemented until they have a persisted admin-managed policy and regression coverage.
 ## Change checklist
 
 For every Agent-facing change:

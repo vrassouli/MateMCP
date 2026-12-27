@@ -11,6 +11,7 @@ public sealed class RelayConnector(
     IOptionsMonitor<Configuration.MateOptions> options,
     AgentCredentialStore credentials,
     LocalAccessCredential localAccess,
+    AgentRequestContextAuthenticator requestContextAuthenticator,
     ProjectRegistry projects,
     ILogger<RelayConnector> logger,
     ILoggerFactory loggerFactory) : BackgroundService
@@ -287,7 +288,8 @@ public sealed class RelayConnector(
 
             foreach (var h in request.Headers)
             {
-                if (string.Equals(h.Key, "Mcp-Session-Id", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(h.Key, "Mcp-Session-Id", StringComparison.OrdinalIgnoreCase) ||
+                    AgentRequestContextAuthenticator.IsReservedHeader(h.Key))
                     continue;
 
                 if (message.Headers.TryAddWithoutValidation(h.Key, h.Value))
@@ -296,6 +298,14 @@ public sealed class RelayConnector(
                 message.Content ??= new ByteArrayContent([]);
                 message.Content.Headers.TryAddWithoutValidation(h.Key, h.Value);
             }
+
+            requestContextAuthenticator.AddHeaders(
+                message,
+                request.ClientKey ?? "legacy-relay",
+                request.ClientName ?? "Legacy Relay client",
+                request.SessionId,
+                request.Id,
+                request.OperationId ?? request.Id);
 
             using var upstream = await _http.SendAsync(message, HttpCompletionOption.ResponseContentRead, ct);
             var body = await upstream.Content.ReadAsByteArrayAsync(ct);

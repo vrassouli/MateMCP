@@ -382,10 +382,12 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
 
     var activityOperation = McpActivityOperation.Describe(context.Request.Method, requestBody);
     var activityStarted = Stopwatch.GetTimestamp();
+    var clientIdentity = McpClientIdentity.FromPrincipal(principal!);
 
     var headers = context.Request.Headers
         .Where(h => !string.Equals(h.Key, "Authorization", StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(h.Key, "X-MateMCP-Operation-Id", StringComparison.OrdinalIgnoreCase))
+                    && !string.Equals(h.Key, "X-MateMCP-Operation-Id", StringComparison.OrdinalIgnoreCase)
+                    && !McpClientIdentity.IsReservedHeader(h.Key))
         .ToDictionary(
             h => h.Key,
             h => h.Value.Select(v => v ?? string.Empty).ToArray(),
@@ -396,7 +398,9 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
         "/mcp" + context.Request.QueryString,
         headers,
         requestBody.Length == 0 ? null : Convert.ToBase64String(requestBody),
-        operationId);
+        operationId,
+        clientIdentity.ClientKey,
+        clientIdentity.ClientName);
 
     RelayResponse response;
     try
@@ -442,7 +446,8 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
         : null;
     activity.Record(targetAgentId, "request", response.StatusCode >= 400 ? "failure" : "success", activityOperation,
         response.StatusCode >= 400 ? $"Agent returned HTTP {response.StatusCode}." : "Completed successfully.",
-        Stopwatch.GetElapsedTime(activityStarted).TotalMilliseconds, context.TraceIdentifier, activityProject);
+        Stopwatch.GetElapsedTime(activityStarted).TotalMilliseconds, context.TraceIdentifier, activityProject,
+        clientIdentity.ClientKey, clientIdentity.ClientName, request.SessionId);
 
     context.Response.StatusCode = response.StatusCode;
     foreach (var h in response.Headers)

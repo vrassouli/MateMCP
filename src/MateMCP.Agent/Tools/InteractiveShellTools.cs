@@ -7,6 +7,7 @@ using MateMCP.Agent.Memory;
 using MateMCP.Agent.Projects;
 using MateMCP.Agent.Security;
 using Microsoft.Extensions.Options;
+using Microsoft.AspNetCore.Http;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
@@ -22,10 +23,12 @@ public sealed class InteractiveShellTools(
     ICredentialStore secrets,
     CredentialInjectionRateLimiter injectionRateLimiter,
     AgentActivityGate? activity = null,
-    SkillMemoryStore? memory = null)
+    SkillMemoryStore? memory = null,
+    AgentRequestContextAccessor? requestContextAccessor = null)
 {
     private const string SendSecretTool = UserSecretInfo.ShellSessionSendSecretTool;
     private readonly AgentActivityGate _activity = activity ?? new AgentActivityGate();
+    private readonly AgentRequestContextAccessor _requestContext = requestContextAccessor ?? new(new HttpContextAccessor());
 
     [McpServerTool(
         Name = "shell_session_start",
@@ -86,7 +89,7 @@ public sealed class InteractiveShellTools(
 
         try
         {
-            var result = await sessions.StartAsync(command, workingDirectory, cancellationToken);
+            var result = await sessions.StartAsync(command, workingDirectory, cancellationToken, _requestContext.Current);
             await audit.WriteAsync("shell.session.start", $"{scope}:{Trim(command)}", $"started:{result.SessionId}", cancellationToken, project: project);
             var memoryContext = string.IsNullOrWhiteSpace(project) && memory is not null
                 ? await ProactiveMemoryContext.BuildAsync(memory, audit, "shell_session_start", null, command, options.Value.ProactiveMemory, cancellationToken)
@@ -112,7 +115,8 @@ public sealed class InteractiveShellTools(
         [Description("Session id returned by shell_session_start.")] string sessionId,
         [Description("Absolute output offset. Use nextOffset from the previous response; use 0 for the first read.")] int offset = 0)
     {
-        try { return sessions.Read(sessionId, offset); }
+        try { return sessions.Read(sessionId, offset, _requestContext.Current); }
+        catch (UnauthorizedAccessException ex) { throw new McpException(ex.Message); }
         catch (KeyNotFoundException ex) { throw new McpException(ex.Message); }
     }
 
@@ -133,10 +137,11 @@ public sealed class InteractiveShellTools(
         try
         {
             var auditProject = ResolveSessionProject(sessionId);
-            await sessions.WriteAsync(sessionId, text, submit, cancellationToken);
+            await sessions.WriteAsync(sessionId, text, submit, cancellationToken, _requestContext.Current);
             await audit.WriteAsync("shell.session.write", sessionId, $"chars:{text.Length};submit:{submit}", cancellationToken, auditProject);
             return new { sessionId, written = true };
         }
+        catch (UnauthorizedAccessException ex) { throw new McpException(ex.Message); }
         catch (KeyNotFoundException ex) { throw new McpException(ex.Message); }
         catch (ArgumentException ex) { throw new McpException(ex.Message); }
     }
@@ -155,7 +160,7 @@ public sealed class InteractiveShellTools(
         [Description("Whether to press Enter after injecting the credential.")] bool submit = true,
         CancellationToken cancellationToken = default)
         => ShellSecretInjector.InjectAsync(sessionId, credential, submit, SendSecretTool, sessions, secrets,
-            injectionRateLimiter, approvals, audit, cancellationToken, ResolveSessionProject(sessionId));
+            injectionRateLimiter, approvals, audit, cancellationToken, ResolveSessionProject(sessionId), _requestContext.Current);
 
     [McpServerTool(
         Name = "shell_session_close",
@@ -170,7 +175,9 @@ public sealed class InteractiveShellTools(
         CancellationToken cancellationToken = default)
     {
         var auditProject = ResolveSessionProject(sessionId);
-        var closed = sessions.Close(sessionId);
+        bool closed;
+        try { closed = sessions.Close(sessionId, _requestContext.Current); }
+        catch (UnauthorizedAccessException ex) { throw new McpException(ex.Message); }
         await audit.WriteAsync("shell.session.close", sessionId, closed ? "closed" : "not-found", cancellationToken, auditProject);
         return new { sessionId, closed };
     }
@@ -200,8 +207,8 @@ public sealed class InteractiveShellTools(
     {
         try
         {
-            var snapshot = sessions.List().FirstOrDefault(x => string.Equals(x.SessionId, sessionId, StringComparison.Ordinal));
-            return snapshot is null ? null : projects.ResolveWorkspace(snapshot.WorkingDirectory)?.Name;
+            var workingDirectory = sessions.GetWorkingDirectory(sessionId, _requestContext.Current);
+            return projects.ResolveWorkspace(workingDirectory)?.Name;
         }
         catch
         {

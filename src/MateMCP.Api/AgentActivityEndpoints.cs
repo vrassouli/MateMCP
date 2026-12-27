@@ -48,7 +48,10 @@ public static partial class AgentActivityEndpoints
                 Message: SanitizeText(report.Message, 220),
                 DurationMs: NormalizeDuration(report.DurationMs),
                 RequestId: SanitizeIdentifier(report.RequestId, 96),
-                Project: SanitizeProject(report.Project));
+                Project: SanitizeProject(report.Project),
+                ClientKey: SanitizeIdentifier(report.ClientKey, 48),
+                ClientName: SanitizeText(report.ClientName, 80),
+                SessionId: SanitizeIdentifier(report.SessionId, 96));
 
             db.AuditEvents.Add(new AuditEvent
             {
@@ -90,7 +93,10 @@ public static partial class AgentActivityEndpoints
                     DurationMs: NormalizeDuration(stored.DurationMs),
                     RequestId: SanitizeIdentifier(stored.RequestId, 96),
                     CreatedAt: auditEvent.CreatedAt,
-                    Project: SanitizeProject(stored.Project));
+                    Project: SanitizeProject(stored.Project),
+                    ClientKey: SanitizeIdentifier(stored.ClientKey, 48),
+                    ClientName: SanitizeText(stored.ClientName, 80),
+                    SessionId: SanitizeIdentifier(stored.SessionId, 96));
             }
             catch (JsonException)
             {
@@ -215,7 +221,10 @@ public sealed record AgentActivityReport(
     string? Message = null,
     double? DurationMs = null,
     string? RequestId = null,
-    string? Project = null);
+    string? Project = null,
+    string? ClientKey = null,
+    string? ClientName = null,
+    string? SessionId = null);
 
 public sealed record AgentActivityEntry(
     string Category,
@@ -227,7 +236,10 @@ public sealed record AgentActivityEntry(
     double? DurationMs,
     string? RequestId,
     DateTimeOffset CreatedAt,
-    string? Project = null);
+    string? Project = null,
+    string? ClientKey = null,
+    string? ClientName = null,
+    string? SessionId = null);
 
 internal sealed record StoredAgentActivity(
     int Version,
@@ -237,4 +249,7 @@ internal sealed record StoredAgentActivity(
     string Message,
     double? DurationMs,
     string? RequestId,
-    string? Project = null);
+    string? Project = null,
+    string? ClientKey = null,
+    string? ClientName = null,
+    string? SessionId = null);

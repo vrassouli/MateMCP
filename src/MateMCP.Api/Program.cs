@@ -454,12 +454,14 @@ app.MapMethods("/connect/authorize", ["GET", "POST"], async (HttpContext context
     identity.SetScopes(scopes);
     identity.SetResources(resources[0], relayUrl);
     identity.SetDestinations(_ => [OpenIddictConstants.Destinations.AccessToken]);
+    identity.AddClaim("matemcp_client_id", request.ClientId!);
     if (string.Equals(resources[0], relayUrl + "/mcp", StringComparison.Ordinal))
     {
         var applications = context.RequestServices.GetRequiredService<IOpenIddictApplicationManager>();
         var authorizations = context.RequestServices.GetRequiredService<IOpenIddictAuthorizationManager>();
         var application = await applications.FindByClientIdAsync(request.ClientId!, context.RequestAborted);
         if (application is null) return Results.BadRequest(new { error = OpenIddictConstants.Errors.InvalidClient });
+        identity.AddClaim("matemcp_client_name", await applications.GetDisplayNameAsync(application, context.RequestAborted) ?? "MCP client");
         var applicationId = await applications.GetIdAsync(application, context.RequestAborted);
         if (string.IsNullOrWhiteSpace(applicationId)) return Results.BadRequest(new { error = OpenIddictConstants.Errors.InvalidClient });
 
@@ -488,6 +490,7 @@ app.MapMethods("/connect/authorize", ["GET", "POST"], async (HttpContext context
         identity.AddClaim("matemcp_authorization_id", authorizationId);
         identity.SetDestinations(_ => [OpenIddictConstants.Destinations.AccessToken]);
     }
+    identity.SetDestinations(_ => [OpenIddictConstants.Destinations.AccessToken]);
     return Results.SignIn(new ClaimsPrincipal(identity), authenticationScheme: OpenIddictServerAspNetCoreDefaults.AuthenticationScheme);
 });
 app.MapPost("/connect/register", async (HttpContext context, IOpenIddictApplicationManager manager) =>

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using MateMCP.Agent.Configuration;
+using MateMCP.Agent.Context;
 using Microsoft.Extensions.Options;
 using Porta.Pty;
 
@@ -33,7 +34,7 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
 
     public int ActiveSessionCount => _sessions.Count;
 
-    public async Task<ShellSessionSnapshot> StartAsync(string command, string workingDirectory, CancellationToken ct)
+    public async Task<ShellSessionSnapshot> StartAsync(string command, string workingDirectory, CancellationToken ct, AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
         if (string.IsNullOrWhiteSpace(command)) throw new ArgumentException("Command cannot be empty.", nameof(command));
@@ -50,7 +51,7 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
             ThrowIfDisposed();
             var id = Guid.NewGuid().ToString("N");
             connection = await PtyProvider.SpawnAsync(CreateOptions(id, command, workingDirectory), ct);
-            var session = new ShellSession(id, command, workingDirectory, connection, _settings.MaxOutputChars, _settings.MaxInputChars);
+            var session = new ShellSession(id, command, workingDirectory, connection, _settings.MaxOutputChars, _settings.MaxInputChars, owner);
             if (!_sessions.TryAdd(id, session))
                 throw new InvalidOperationException("Could not register interactive shell session.");
 
@@ -67,59 +68,75 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
         }
     }
 
-    public IReadOnlyList<ShellSessionSnapshot> List()
+    public IReadOnlyList<ShellSessionSnapshot> List(AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
         CleanupExpired();
         return _sessions.Values
+            .Where(session => session.IsOwnedBy(owner))
             .Select(session => session.Snapshot(0, acknowledge: false))
             .OrderByDescending(snapshot => snapshot.LastTouched)
             .ToArray();
     }
-
-    public ShellSessionSnapshot Read(string sessionId, int offset)
+    public ShellSessionSnapshot Read(string sessionId, int offset, AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
         CleanupExpired();
-        return Get(sessionId).Snapshot(Math.Max(0, offset), acknowledge: true);
+        return Get(sessionId, owner).Snapshot(Math.Max(0, offset), acknowledge: true);
     }
 
-    public async Task WriteAsync(string sessionId, string text, bool submit, CancellationToken ct)
+    public async Task WriteAsync(string sessionId, string text, bool submit, CancellationToken ct, AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
         CleanupExpired();
-        await Get(sessionId).WriteAsync(text, submit, ct);
+        await Get(sessionId, owner).WriteAsync(text, submit, ct);
     }
 
-    public async Task WriteSecretAsync(string sessionId, string secret, bool submit, CancellationToken ct)
+    public async Task WriteSecretAsync(string sessionId, string secret, bool submit, CancellationToken ct, AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
         CleanupExpired();
-        await Get(sessionId).WriteSecretAsync(secret, submit, ct);
+        await Get(sessionId, owner).WriteSecretAsync(secret, submit, ct);
     }
 
-    public bool Close(string sessionId)
+    public bool Close(string sessionId, AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
+        if (!_sessions.TryGetValue(sessionId, out var current)) return false;
+        EnsureOwner(current, owner);
         if (!_sessions.TryRemove(sessionId, out var session)) return false;
         session.Dispose();
         _sessionSlots.Release();
         return true;
     }
-
-    public string GetCommand(string sessionId)
+    public string GetCommand(string sessionId, AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
-        return Get(sessionId).Command;
+        return Get(sessionId, owner).Command;
     }
 
-    private ShellSession Get(string sessionId)
+    public string GetWorkingDirectory(string sessionId, AgentRequestContext? owner = null)
+    {
+        ThrowIfDisposed();
+        CleanupExpired();
+        return Get(sessionId, owner).WorkingDirectory;
+    }
+
+    private ShellSession Get(string sessionId, AgentRequestContext? owner = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var session))
             throw new KeyNotFoundException($"Interactive shell session '{sessionId}' was not found or has expired.");
+        EnsureOwner(session, owner);
         return session;
     }
 
+    private static void EnsureOwner(ShellSession session, AgentRequestContext? owner)
+    {
+        if (owner is null) return;
+        if (!string.Equals(session.OwnerClientKey, owner.ClientKey, StringComparison.Ordinal) ||
+            !string.Equals(session.OwnerSessionId, owner.SessionId, StringComparison.Ordinal))
+            throw new UnauthorizedAccessException("This shell session belongs to a different AI client or logical session.");
+    }
     private void CleanupExpired()
     {
         if (Volatile.Read(ref _disposed) != 0) return;
@@ -211,7 +228,7 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
         private bool _exited;
         private int? _exitCode;
 
-        public ShellSession(string id, string command, string workingDirectory, IPtyConnection connection, int maxOutputChars, int maxInputChars)
+        public ShellSession(string id, string command, string workingDirectory, IPtyConnection connection, int maxOutputChars, int maxInputChars, AgentRequestContext? owner)
         {
             Id = id;
             Command = command;
@@ -219,6 +236,9 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
             _connection = connection;
             _maxOutputChars = maxOutputChars;
             _maxInputChars = maxInputChars;
+            OwnerClientKey = owner?.ClientKey;
+            OwnerClientName = owner?.ClientName;
+            OwnerSessionId = owner?.SessionId;
             CreatedAt = DateTimeOffset.UtcNow;
             LastTouched = CreatedAt;
             _connection.ProcessExited += (_, e) =>
@@ -236,6 +256,12 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
         public string Id { get; }
         public string Command { get; }
         public string WorkingDirectory { get; }
+        public string? OwnerClientKey { get; }
+        public string? OwnerClientName { get; }
+        public string? OwnerSessionId { get; }
+        public bool IsOwnedBy(AgentRequestContext? owner) => owner is null ||
+            (string.Equals(OwnerClientKey, owner.ClientKey, StringComparison.Ordinal) &&
+             string.Equals(OwnerSessionId, owner.SessionId, StringComparison.Ordinal));
         public DateTimeOffset CreatedAt { get; }
         public DateTimeOffset LastTouched { get; private set; }
 

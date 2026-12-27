@@ -27,7 +27,10 @@ public sealed class AgentActivityReporter(
         string message,
         double? durationMs = null,
         string? requestId = null,
-        string? project = null)
+        string? project = null,
+        string? clientKey = null,
+        string? clientName = null,
+        string? sessionId = null)
     {
         var level = status switch
         {
@@ -45,7 +48,10 @@ public sealed class AgentActivityReporter(
             message,
             durationMs,
             requestId,
-            project));
+            project,
+            clientKey,
+            clientName,
+            sessionId));
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -100,7 +106,10 @@ public sealed class AgentActivityReporter(
         string Message,
         double? DurationMs,
         string? RequestId,
-        string? Project);
+        string? Project,
+        string? ClientKey,
+        string? ClientName,
+        string? SessionId);
 }
 
 internal static class McpActivityOperation

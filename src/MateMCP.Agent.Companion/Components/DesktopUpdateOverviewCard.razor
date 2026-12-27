@@ -179,15 +179,19 @@
         => ComputerUse?.Blocked == true
             ? "Stopped by you"
             : ComputerUseActive
-                ? "AI is controlling this device"
-                : "Idle";
+                ? $"{ComputerUse?.OwnerClientName ?? "AI"} is controlling this device"
+                : !string.IsNullOrWhiteSpace(ComputerUse?.OwnerClientName)
+                    ? $"Reserved for {ComputerUse.OwnerClientName}"
+                    : "Idle";
 
     private string ComputerUseDetail
         => ComputerUse?.Blocked == true
             ? "Vision and mouse/keyboard actions are blocked locally until you resume them."
             : ComputerUseActive
-                ? $"Active mode: {ComputerUse!.Mode ?? "computer use"}. Use Stop computer use to revoke control immediately."
-                : "No recent AI screen, mouse, or keyboard activity.";
+                ? $"Active mode: {ComputerUse!.Mode ?? "computer use"}. Owner: {ComputerUse.OwnerClientName ?? "Local MCP client"}. Use Stop computer use to revoke control immediately."
+                : !string.IsNullOrWhiteSpace(ComputerUse?.OwnerClientName)
+                    ? $"Exclusive lease held by {ComputerUse.OwnerClientName}. It expires after five minutes of inactivity."
+                    : "No recent AI screen, mouse, or keyboard activity.";
 
     protected override async Task OnInitializedAsync()
     {
@@ -393,7 +397,8 @@
             {
                 Blocked = true,
                 LastActivityAt = null,
-                RevokedAt = DateTimeOffset.UtcNow
+                RevokedAt = DateTimeOffset.UtcNow,
+                OwnerClientName = null
             };
             ComputerUseError = null;
         }
@@ -437,7 +442,8 @@
         string? Mode,
         DateTimeOffset? StartedAt,
         DateTimeOffset? LastActivityAt,
-        DateTimeOffset? RevokedAt);
+        DateTimeOffset? RevokedAt,
+        string? OwnerClientName = null);
 
     private sealed record AccessModeState(int Mode, DateTimeOffset UpdatedAt);
 }

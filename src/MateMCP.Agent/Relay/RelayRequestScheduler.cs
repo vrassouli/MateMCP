@@ -139,7 +139,9 @@ internal sealed record RelayRequest(
     string Path,
     Dictionary<string, string[]> Headers,
     string? BodyBase64,
-    string? OperationId = null)
+    string? OperationId = null,
+    string? ClientKey = null,
+    string? ClientName = null)
 {
     public string SessionId { get; init; } = ResolveSessionId(Headers);
 

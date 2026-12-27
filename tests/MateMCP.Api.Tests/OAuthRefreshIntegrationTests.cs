@@ -902,7 +902,10 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
             message = "token=TOP-SECRET; Bearer abc.def.ghi failed upstream",
             durationMs = 123.4,
             requestId = "req_activity_test",
-            project = "MateMCP"
+            project = "MateMCP",
+            clientKey = "mcp_0123456789abcdef0123456789abcdef",
+            clientName = "<script>ChatGPT</script>",
+            sessionId = "mcp-session-123456789"
         }))
             Assert.Equal(HttpStatusCode.OK, failed.StatusCode);
 
@@ -919,6 +922,9 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
             Assert.Contains("shell_exec", entry.Operation, StringComparison.Ordinal);
             Assert.Equal("failure", entry.Status);
             Assert.Equal("MateMCP", entry.Project);
+            Assert.Equal("mcp_0123456789abcdef0123456789abcdef", entry.ClientKey);
+            Assert.Equal("<script>ChatGPT</script>", entry.ClientName);
+            Assert.Equal("mcp-session-123456789", entry.SessionId);
         }
 
         using var response = await _client!.GetAsync($"/devices/{AgentId}?activityType=request&activityStatus=failure&activityProject=MateMCP&q=shell_exec");
@@ -932,11 +938,19 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
         Assert.Contains("failure", html, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("123 ms", html, StringComparison.Ordinal);
         Assert.Contains("Project MateMCP", decodedHtml, StringComparison.Ordinal);
+        Assert.Contains("Client <script>ChatGPT</script>", decodedHtml, StringComparison.Ordinal);
+        Assert.Contains("Session mcp-session-", decodedHtml, StringComparison.Ordinal);
+        Assert.Contains("&lt;script&gt;ChatGPT&lt;/script&gt;", html, StringComparison.Ordinal);
         Assert.Contains("50 per page", decodedHtml, StringComparison.Ordinal);
         Assert.Contains("[redacted]", decodedHtml, StringComparison.Ordinal);
         Assert.DoesNotContain("TOP-SECRET", html, StringComparison.Ordinal);
         Assert.DoesNotContain("abc.def.ghi", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Agent connected.", html, StringComparison.Ordinal);
+        using (var clientSearch = await _client!.GetAsync($"/devices/{AgentId}?activityType=request&activityStatus=failure&activityProject=MateMCP&q=ChatGPT"))
+        {
+            Assert.Equal(HttpStatusCode.OK, clientSearch.StatusCode);
+            Assert.Contains("ChatGPT", await clientSearch.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
         Assert.Contains("Command arguments and secret values are not stored here.", html, StringComparison.Ordinal);
 
         using var foreign = await _client.GetAsync("/devices/agt_not_owned_activity");

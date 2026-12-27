@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using MateMCP.Agent.Audit;
+using MateMCP.Agent.Context;
 using MateMCP.Agent.Configuration;
 using MateMCP.Agent.Desktop;
 using MateMCP.Agent.Diagnostics;
@@ -50,6 +51,8 @@ builder.Services.AddSingleton(credentialStore);
 builder.Services.AddSingleton(agentLogStore);
 builder.Services.AddSingleton(new LocalAccessCredential(localAccessToken));
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton<AgentRequestContextAuthenticator>();
+builder.Services.AddSingleton<AgentRequestContextAccessor>();
 builder.Services.AddSingleton(new EnrollmentStateStore(userConfigPath));
 builder.Services.AddSingleton(new CodeModeSettingsStore(userConfigPath));
 builder.Services.AddSingleton<DeviceManagementService>();

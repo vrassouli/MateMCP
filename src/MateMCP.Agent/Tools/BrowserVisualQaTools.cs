@@ -94,6 +94,7 @@ public sealed class BrowserVisualQaTools(ApprovalService approvals, AuditLog aud
         VisualCompareResult result;
         try { result = _visual.Compare(beforeId, afterId, tolerance); }
         catch (KeyNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (UnauthorizedAccessException ex) { throw new McpException(ex.Message); }
 
         _computerUse.Touch("browser-view", "visual-compare");
         await audit.WriteAsync(

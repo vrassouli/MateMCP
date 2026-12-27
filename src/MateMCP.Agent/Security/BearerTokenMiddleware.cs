@@ -1,10 +1,11 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using MateMCP.Agent.Context;
 
 namespace MateMCP.Agent.Security;
 
-public sealed class BearerTokenMiddleware(RequestDelegate next)
+public sealed class BearerTokenMiddleware(RequestDelegate next, AgentRequestContextAuthenticator requestContextAuthenticator)
 {
     public async Task InvokeAsync(HttpContext context, LocalAccessCredential credential)
     {
@@ -32,7 +33,22 @@ public sealed class BearerTokenMiddleware(RequestDelegate next)
             new Claim(ClaimTypes.Name, "MateMCP local MCP client")
         ], authenticationType: "MateMCP.LocalBearer"));
 
-        await next(context);
+        AgentRequestContext requestContext;
+        if (AgentRequestContextAuthenticator.HasContextHeaders(context.Request.Headers))
+        {
+            if (!requestContextAuthenticator.TryRead(context.Request.Headers, out requestContext))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return;
+            }
+        }
+        else
+        {
+            requestContext = AgentRequestContext.Local(context);
+        }
+
+        context.Items[AgentRequestContext.ItemKey] = requestContext;
+        using var ambientScope = AgentRequestContextAccessor.PushAmbient(requestContext);        await next(context);
     }
 
     private static bool FixedEquals(string left, string right)
