@@ -7,6 +7,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
     public DbSet<UserAccount> Users => Set<UserAccount>();
     public DbSet<ExternalLogin> ExternalLogins => Set<ExternalLogin>();
     public DbSet<AgentDevice> Agents => Set<AgentDevice>();
+    public DbSet<AgentApiKey> AgentApiKeys => Set<AgentApiKey>();
     public DbSet<EnrollmentSession> Enrollments => Set<EnrollmentSession>();
     public DbSet<ApprovalRequest> Approvals => Set<ApprovalRequest>();
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
@@ -31,6 +32,16 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
 
         builder.Entity<AgentDevice>().HasIndex(x => x.PublicId).IsUnique();
         builder.Entity<AgentDevice>().HasIndex(x => x.CredentialHash).IsUnique();
+
+        builder.Entity<AgentApiKey>().Property(x => x.KeyId).HasMaxLength(32);
+        builder.Entity<AgentApiKey>().Property(x => x.KeyHash).HasMaxLength(64);
+        builder.Entity<AgentApiKey>().HasIndex(x => x.KeyId).IsUnique();
+        builder.Entity<AgentApiKey>().HasIndex(x => x.AgentDeviceId).IsUnique();
+        builder.Entity<AgentApiKey>()
+            .HasOne(x => x.AgentDevice)
+            .WithMany()
+            .HasForeignKey(x => x.AgentDeviceId)
+            .OnDelete(DeleteBehavior.Cascade);
         builder.Entity<EnrollmentSession>().HasIndex(x => x.UserCode).IsUnique();
         builder.Entity<EnrollmentSession>().HasIndex(x => x.DeviceCodeHash).IsUnique();
         builder.Entity<ApprovalRequest>().HasIndex(x => new { x.AgentDeviceId, x.Status });
@@ -75,6 +86,18 @@ public sealed class AgentDevice
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? LastSeenAt { get; set; }
     public DateTimeOffset? LastUsedAt { get; set; }
+}
+
+public sealed class AgentApiKey
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public required Guid AgentDeviceId { get; set; }
+    public AgentDevice? AgentDevice { get; set; }
+    public required string KeyId { get; set; }
+    public required string KeyHash { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? LastUsedAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
 }
 
 public sealed class EnrollmentSession

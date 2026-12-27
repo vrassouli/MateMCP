@@ -5,6 +5,36 @@ namespace MateMCP.Agent.Tests;
 public sealed class CompanionInteractionRegressionTests
 {
     [Fact]
+    public void Companion_exposes_one_time_per_device_api_key_link_management_without_persisting_the_secret()
+    {
+        var root = FindRepositoryRoot();
+        var devicesPanel = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "DevicesPanel.razor"));
+        var apiKeyPanel = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "DeviceApiKeyPanel.razor"));
+        var companionClient = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Services", "AgentApiClient.cs"));
+        var deviceService = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent", "Relay", "DeviceManagementService.cs"));
+        var agentProgram = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent", "Program.cs"));
+
+        Assert.Contains("<DeviceApiKeyPanel Device=\"CurrentDevice\"", devicesPanel, StringComparison.Ordinal);
+        Assert.Contains("<DeviceApiKeyPanel Device=\"device\"", devicesPanel, StringComparison.Ordinal);
+        Assert.Contains("Api.CreateDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Api.RenewDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Api.RevokeDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Api.DeleteDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Uri.EscapeDataString(result.ApiKey)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Clipboard.Default.SetTextAsync(IssuedUrl)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("The secret is shown only when a key is created or renewed.", apiKeyPanel, StringComparison.Ordinal);
+        Assert.DoesNotContain("localStorage", apiKeyPanel, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("sessionStorage", apiKeyPanel, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("CreateApiKeyAsync", deviceService, StringComparison.Ordinal);
+        Assert.Contains("RenewApiKeyAsync", deviceService, StringComparison.Ordinal);
+        Assert.Contains("RevokeApiKeyAsync", deviceService, StringComparison.Ordinal);
+        Assert.Contains("DeleteApiKeyAsync", deviceService, StringComparison.Ordinal);
+        Assert.Contains("/devices/{deviceId}/api-key/renew", agentProgram, StringComparison.Ordinal);
+        Assert.Contains("/devices/{deviceId}/api-key/revoke", agentProgram, StringComparison.Ordinal);
+        Assert.Contains("CreateDeviceApiKeyAsync", companionClient, StringComparison.Ordinal);
+        Assert.Contains("context.Response.Headers.CacheControl = \"no-store\"", agentProgram, StringComparison.Ordinal);
+    }
+    [Fact]
     public void Companion_navigation_uses_zero_hidden_badges_for_approval_and_active_shell_counts()
     {
         var root = FindRepositoryRoot();

@@ -1,10 +1,14 @@
 using System.Diagnostics;
+using System.Net;
+using System.Threading.RateLimiting;
 using System.Net.WebSockets;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json;
 using MateMCP.Relay;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.RateLimiting;
 using OpenIddict.Abstractions;
 using OpenIddict.Validation.AspNetCore;
 
@@ -16,6 +20,37 @@ builder.Services.AddSingleton<AgentActivityReporter>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentActivityReporter>());
 builder.Services.AddHostedService<AgentPresenceLeaseService>();
 builder.Services.AddHttpClient("control-plane", client => client.BaseAddress = new Uri((builder.Configuration["Relay:ControlPlaneUrl"] ?? "https://api.matemcp.com").TrimEnd('/') + "/"));
+builder.Services.Configure<ForwardedHeadersOptions>(forwarded =>
+{
+    forwarded.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    forwarded.ForwardLimit = 1;
+    forwarded.KnownProxies.Clear();
+    forwarded.KnownIPNetworks.Clear();
+    var trustedProxyAddresses = builder.Configuration.GetSection("Relay:TrustedProxyAddresses").Get<string[]>() ?? ["127.0.0.1", "::1"];
+    foreach (var address in trustedProxyAddresses)
+        if (IPAddress.TryParse(address, out var parsed))
+            forwarded.KnownProxies.Add(parsed);
+});
+
+builder.Services.AddRateLimiter(rateLimiter =>
+{
+    rateLimiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    rateLimiter.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
+    {
+        if (!context.Request.Path.StartsWithSegments("/mcp") || !RelayApiKeyRequest.HasApiKey(context.Request))
+            return RateLimitPartition.GetNoLimiter("not-api-key-authenticated");
+
+        var clientIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetTokenBucketLimiter(clientIp, _ => new TokenBucketRateLimiterOptions
+        {
+            TokenLimit = 300,
+            TokensPerPeriod = 300,
+            ReplenishmentPeriod = TimeSpan.FromMinutes(1),
+            AutoReplenishment = true,
+            QueueLimit = 0
+        });
+    });
+});
 
 var options = builder.Configuration.GetSection(RelayOptions.SectionName).Get<RelayOptions>() ?? new RelayOptions();
 if (options.InternalApiKey == "change-me")
@@ -32,6 +67,18 @@ builder.Services.AddOpenIddict().AddValidation(validation =>
 });
 
 var app = builder.Build();
+app.UseForwardedHeaders();
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/mcp") && RelayApiKeyRequest.HasApiKey(context.Request))
+    {
+        context.Response.Headers["Referrer-Policy"] = "no-referrer";
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers.Pragma = "no-cache";
+    }
+    await next();
+});
+app.UseRateLimiter();
 var logger = app.Logger;
 var relayInstance = app.Services.GetRequiredService<RelayInstanceIdentity>();
 logger.LogInformation(
@@ -253,40 +300,98 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
         return Results.NoContent();
     }
 
-    var principal = await AuthenticateOAuthAsync(context);
     var stableEndpoint = string.IsNullOrEmpty(deviceId);
+    var hasApiKey = RelayApiKeyRequest.HasApiKey(context.Request);
+    var apiKeyAuthenticated = false;
+    string? apiKeyFailureReason = null;
+    ClaimsPrincipal? principal;
+
+    if (hasApiKey)
+    {
+        var outcome = await RelayApiKeyAuthenticator.AuthenticateAsync(
+            context,
+            deviceId,
+            clients,
+            options,
+            context.RequestAborted);
+
+        switch (outcome.Status)
+        {
+            case RelayApiKeyAuthenticationStatus.Authenticated:
+                principal = outcome.Principal;
+                apiKeyAuthenticated = principal is not null;
+                break;
+            case RelayApiKeyAuthenticationStatus.HttpsRequired:
+                logger.LogWarning(
+                    "Remote MCP API-key request rejected because HTTPS is required: {RequestId}; device={DeviceId}; forwardedProto={ForwardedProto}; remoteIp={RemoteIp}",
+                    context.TraceIdentifier,
+                    deviceId,
+                    context.Request.Headers["X-Forwarded-Proto"].ToString(),
+                    context.Connection.RemoteIpAddress?.ToString() ?? "unknown");
+                return Results.BadRequest(new { error = "https_required" });
+            case RelayApiKeyAuthenticationStatus.ServiceUnavailable:
+                logger.LogWarning(
+                    "Remote MCP API-key validation unavailable {RequestId}: device={DeviceId}; reason={Reason}; relayInstance={RelayInstanceId}",
+                    context.TraceIdentifier,
+                    deviceId,
+                    outcome.FailureReason,
+                    relayInstance.InstanceId);
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            case RelayApiKeyAuthenticationStatus.Unauthorized:
+                principal = null;
+                apiKeyFailureReason = outcome.FailureReason;
+                break;
+            default:
+                principal = null;
+                apiKeyFailureReason = "invalid_api_key_parameter";
+                break;
+        }
+    }
+    else
+    {
+        principal = await AuthenticateOAuthAsync(context);
+    }
     var tokenAgentId = principal?.FindFirstValue("agent_id");
     var resolvedDeviceId = stableEndpoint ? tokenAgentId : deviceId;
     var requiredResource = stableEndpoint ? $"{publicBaseUrl}/mcp" : $"{publicBaseUrl}/mcp/{deviceId}";
+    var audienceValid = apiKeyAuthenticated ||
+        principal?.GetAudiences().Contains(requiredResource, StringComparer.Ordinal) == true;
+    var controlPlaneAuthorized = apiKeyAuthenticated ||
+        (principal is not null && !string.IsNullOrWhiteSpace(resolvedDeviceId) &&
+         await AuthorizeAsync(clients, options, resolvedDeviceId, principal,
+             RouteAwareAuthorization.GetGrantAuthorizationId(principal, stableEndpoint), context.RequestAborted));
+
     if (principal is null || string.IsNullOrWhiteSpace(resolvedDeviceId) ||
-        (!stableEndpoint && tokenAgentId != deviceId) ||
-        !principal.GetAudiences().Contains(requiredResource, StringComparer.Ordinal) ||
-        !await AuthorizeAsync(clients, options, resolvedDeviceId, principal, RouteAwareAuthorization.GetGrantAuthorizationId(principal, stableEndpoint), context.RequestAborted))
+        (!stableEndpoint && !string.Equals(tokenAgentId, deviceId, StringComparison.Ordinal)) ||
+        !audienceValid || !controlPlaneAuthorized)
     {
-        var reason = principal is null
+        var reason = apiKeyFailureReason ?? (principal is null
             ? "missing_or_invalid_access_token"
             : string.IsNullOrWhiteSpace(resolvedDeviceId)
                 ? "token_agent_missing"
-                : (!stableEndpoint && tokenAgentId != deviceId)
+                : (!stableEndpoint && !string.Equals(tokenAgentId, deviceId, StringComparison.Ordinal))
                     ? "token_agent_mismatch"
-                    : !principal.GetAudiences().Contains(requiredResource, StringComparer.Ordinal)
+                    : !audienceValid
                         ? "token_resource_mismatch"
-                        : "control_plane_authorization_failed";
+                        : "control_plane_authorization_failed");
         logger.LogWarning(
-            "Remote MCP authentication failed {RequestId}: {Method} {Path}; reason={Reason}; device={DeviceId}; stableEndpoint={StableEndpoint}; relayInstance={RelayInstanceId}",
+            "Remote MCP authentication failed {RequestId}: {Method} {Path}; reason={Reason}; device={DeviceId}; stableEndpoint={StableEndpoint}; apiKeyAuth={ApiKeyAuth}; relayInstance={RelayInstanceId}",
             context.TraceIdentifier,
             context.Request.Method,
             context.Request.Path,
             reason,
             resolvedDeviceId ?? "none",
             stableEndpoint,
+            hasApiKey,
             relayInstance.InstanceId);
-        context.Response.Headers.WWWAuthenticate = stableEndpoint
-            ? OAuthDiscovery.BearerChallenge(publicBaseUrl, options.OAuthScopes)
-            : OAuthDiscovery.BearerChallenge(publicBaseUrl, deviceId!, options.OAuthScopes);
+        if (!hasApiKey)
+        {
+            context.Response.Headers.WWWAuthenticate = stableEndpoint
+                ? OAuthDiscovery.BearerChallenge(publicBaseUrl, options.OAuthScopes)
+                : OAuthDiscovery.BearerChallenge(publicBaseUrl, deviceId!, options.OAuthScopes);
+        }
         return Results.Unauthorized();
     }
-
     var targetAgentId = resolvedDeviceId!;
     if (context.Request.ContentLength > options.MaxBodyBytes) return Results.StatusCode(413);
 
@@ -393,7 +498,7 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
     var request = new RelayRequest(
         Guid.NewGuid().ToString("N"),
         context.Request.Method,
-        "/mcp" + context.Request.QueryString,
+        "/mcp" + (apiKeyAuthenticated ? RelayApiKeyRequest.RemoveApiKey(context.Request.Query) : context.Request.QueryString),
         headers,
         requestBody.Length == 0 ? null : Convert.ToBase64String(requestBody),
         operationId);

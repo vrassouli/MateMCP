@@ -8,6 +8,7 @@ public sealed class RelayOptions
     public string ControlPlaneUrl { get; set; } = "https://api.matemcp.com";
     public string InternalApiKey { get; set; } = "change-me";
     public string[] OAuthScopes { get; set; } = ["mcp:read", "mcp:write", "mcp:shell"];
+    public string[] TrustedProxyAddresses { get; set; } = ["127.0.0.1", "::1"];
     public int MaxBodyBytes { get; set; } = 4 * 1024 * 1024;
     public int RequestTimeoutSeconds { get; set; } = 120;
     public int AgentReconnectGraceSeconds { get; set; } = 20;

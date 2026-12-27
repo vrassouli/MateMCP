@@ -1,0 +1,261 @@
+@inject AgentApiClient Api
+
+<div class="device-api-key-panel">
+    <div class="device-api-key-heading">
+        <strong>API key link</strong>
+        <span class="device-api-key-status @StatusClass">@StatusText</span>
+    </div>
+    <div class="muted device-api-key-description">Uses this device's configured MCP permissions. The secret is shown only when a key is created or renewed.</div>
+    @if (!CanIssueKey)
+    {
+        <div class="error device-api-key-error">API-key links require an HTTPS Relay public URL. Revoke or delete an existing key here, but configure HTTPS before creating or renewing one.</div>
+    }
+
+    @if (Device.ApiKeyStatus == "active")
+    {
+        <div class="muted device-api-key-metadata">
+            Created @FormatTimestamp(Device.ApiKeyCreatedAt) · Last used @FormatTimestamp(Device.ApiKeyLastUsedAt)
+        </div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(IssuedUrl))
+    {
+        <div class="device-api-key-issued">
+            <strong>Copy this URL now</strong>
+            <div class="muted">The complete key cannot be retrieved later. Renew it if this URL is lost.</div>
+            <code class="device-api-key-url">@IssuedUrl</code>
+            <div class="actions">
+                <Button Text="Copy MCP link" OnClick="CopyUrlAsync" Disabled="@Busy" />
+            </div>
+        </div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(Message))
+    {
+        <div class="muted device-api-key-message">@Message</div>
+    }
+    @if (!string.IsNullOrWhiteSpace(Error))
+    {
+        <div class="error device-api-key-error">@Error</div>
+    }
+
+    <div class="actions device-api-key-actions">
+        @if (Device.ApiKeyStatus == "active")
+        {
+            <Button Text="Renew key" OnClick="BeginRenew" Disabled="@(Busy || !CanIssueKey)" />
+            <Button Text="Revoke key" OnClick="BeginRevoke" Disabled="@Busy" />
+        }
+        else
+        {
+            <Button Text="Create API link" OnClick="CreateAsync" Disabled="@(Busy || !CanIssueKey)" />
+        }
+        @if (HasApiKeyRecord)
+        {
+            <Button Text="Delete record" OnClick="BeginDelete" Disabled="@Busy" />
+        }
+    </div>
+
+    @if (ConfirmRenew)
+    {
+        <div class="device-api-key-confirm">
+            <span>Renewing immediately invalidates the existing URL.</span>
+            <div class="actions">
+                <Button Text="Confirm renew" OnClick="RenewAsync" Disabled="@Busy" />
+                <Button Text="Cancel" OnClick="() => ConfirmRenew = false" Disabled="@Busy" />
+            </div>
+        </div>
+    }
+    @if (ConfirmRevoke)
+    {
+        <div class="device-api-key-confirm">
+            <span>This immediately disables the current API link. The device's Agent connection remains active.</span>
+            <div class="actions">
+                <Button Text="Confirm revoke" OnClick="RevokeAsync" Disabled="@Busy" />
+                <Button Text="Cancel" OnClick="() => ConfirmRevoke = false" Disabled="@Busy" />
+            </div>
+        </div>
+    }
+    @if (ConfirmDelete)
+    {
+        <div class="device-api-key-confirm">
+            <span>The key will be invalidated and its record deleted. Non-secret audit history is retained.</span>
+            <div class="actions">
+                <Button Text="Confirm delete" OnClick="DeleteAsync" Disabled="@Busy" />
+                <Button Text="Cancel" OnClick="() => ConfirmDelete = false" Disabled="@Busy" />
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ManagedDevice Device { get; set; } = default!;
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private bool Busy { get; set; }
+    private bool ConfirmRenew { get; set; }
+    private bool ConfirmRevoke { get; set; }
+    private bool ConfirmDelete { get; set; }
+    private string? IssuedUrl { get; set; }
+    private DateTimeOffset? IssuedAt { get; set; }
+    private string? Message { get; set; }
+    private string? Error { get; set; }
+
+    private bool HasApiKeyRecord => Device.ApiKeyStatus is "active" or "revoked";
+
+    private bool CanIssueKey => Uri.TryCreate(Device.McpUrl, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps;
+
+    private string StatusText => Device.ApiKeyStatus switch
+    {
+        "active" => "Active",
+        "revoked" => "Revoked",
+        _ => "Not configured"
+    };
+
+    private string StatusClass => Device.ApiKeyStatus switch
+    {
+        "active" => "is-active",
+        "revoked" => "is-revoked",
+        _ => "is-empty"
+    };
+
+    protected override void OnParametersSet()
+    {
+        if (IssuedAt is null)
+            return;
+
+        if (Device.ApiKeyStatus != "active" || Device.ApiKeyCreatedAt != IssuedAt)
+        {
+            IssuedUrl = null;
+            IssuedAt = null;
+            Message = "The previously issued link is no longer active.";
+        }
+    }
+
+    private void BeginRenew()
+    {
+        ClearFeedback();
+        ConfirmRenew = true;
+        ConfirmRevoke = false;
+        ConfirmDelete = false;
+    }
+
+    private void BeginRevoke()
+    {
+        ClearFeedback();
+        ConfirmRevoke = true;
+        ConfirmRenew = false;
+        ConfirmDelete = false;
+    }
+
+    private void BeginDelete()
+    {
+        ClearFeedback();
+        ConfirmDelete = true;
+        ConfirmRenew = false;
+        ConfirmRevoke = false;
+    }
+
+    private async Task CreateAsync() => await IssueAsync(renew: false);
+
+    private async Task RenewAsync()
+    {
+        ConfirmRenew = false;
+        await IssueAsync(renew: true);
+    }
+
+    private async Task IssueAsync(bool renew)
+    {
+        Busy = true;
+        ClearFeedback();
+        try
+        {
+            var result = renew
+                ? await Api.RenewDeviceApiKeyAsync(Device.Id)
+                : await Api.CreateDeviceApiKeyAsync(Device.Id);
+            IssuedAt = result.CreatedAt;
+            IssuedUrl = $"{Device.McpUrl}?api_key={Uri.EscapeDataString(result.ApiKey)}";
+            Message = renew
+                ? "The previous key has been invalidated. Copy the new URL now."
+                : "API key created. Copy the URL now; the secret will not be shown again.";
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
+        {
+            Error = ex.Message;
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    private async Task RevokeAsync()
+    {
+        Busy = true;
+        try
+        {
+            await Api.RevokeDeviceApiKeyAsync(Device.Id);
+            IssuedUrl = null;
+            IssuedAt = null;
+            ConfirmRevoke = false;
+            Message = "API key revoked. The Agent connection is unchanged.";
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
+        {
+            Error = ex.Message;
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        Busy = true;
+        try
+        {
+            await Api.DeleteDeviceApiKeyAsync(Device.Id);
+            IssuedUrl = null;
+            IssuedAt = null;
+            ConfirmDelete = false;
+            Message = "API key record deleted. Audit history is retained.";
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
+        {
+            Error = ex.Message;
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    private async Task CopyUrlAsync()
+    {
+        if (string.IsNullOrWhiteSpace(IssuedUrl))
+            return;
+
+        try
+        {
+            await Microsoft.Maui.ApplicationModel.DataTransfer.Clipboard.Default.SetTextAsync(IssuedUrl);
+            Message = "MCP link copied.";
+            Error = null;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+            Error = "Clipboard access is unavailable. Select and copy the URL manually.";
+        }
+    }
+
+    private void ClearFeedback()
+    {
+        Error = null;
+        Message = null;
+    }
+
+    private static string FormatTimestamp(DateTimeOffset? value)
+        => value is null ? "Never" : value.Value.LocalDateTime.ToString("g");
+}

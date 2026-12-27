@@ -6,6 +6,40 @@ using Microsoft.EntityFrameworkCore;
 public sealed class DatabaseSchemaUpgradeTests
 {
     [Fact]
+    public async Task EnsureAgentApiKeysAsync_CreatesTheTableAndUniqueIndexesForExistingDatabases()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<ControlPlaneDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var db = new ControlPlaneDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE \"AgentApiKeys\";");
+
+        await DatabaseSchemaUpgrade.EnsureAgentApiKeysAsync(db, "sqlite");
+        await DatabaseSchemaUpgrade.EnsureAgentApiKeysAsync(db, "sqlite");
+
+        await using (var tableCommand = connection.CreateCommand())
+        {
+            tableCommand.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'AgentApiKeys';";
+            Assert.Equal(1L, (long)(await tableCommand.ExecuteScalarAsync())!);
+        }
+
+        var indexes = new List<string>();
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "PRAGMA index_list('AgentApiKeys');";
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                indexes.Add(reader.GetString(1));
+        }
+
+        Assert.Contains("IX_AgentApiKeys_AgentDeviceId", indexes);
+        Assert.Contains("IX_AgentApiKeys_KeyId", indexes);
+    }
+    [Fact]
     public async Task EnsureAgentLastUsedAsync_AddsColumnAndBackfillsLatestSuccessfulRequest()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
