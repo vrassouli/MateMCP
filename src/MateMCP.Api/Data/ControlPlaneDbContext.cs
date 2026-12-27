@@ -74,6 +74,7 @@ public sealed class AgentDevice
     public bool IsRevoked { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? LastSeenAt { get; set; }
+    public DateTimeOffset? LastUsedAt { get; set; }
 }
 
 public sealed class EnrollmentSession

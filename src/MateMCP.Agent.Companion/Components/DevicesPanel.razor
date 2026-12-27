@@ -36,6 +36,7 @@ else
                 <div class="muted">@CurrentDevice.Status · @CurrentDevice.Id</div>
                 <div><a class="link" href="@CurrentDevice.McpUrl" target="_blank" rel="noopener noreferrer">@CurrentDevice.McpUrl</a></div>
                 <div class="muted">@FormatLastSeen(CurrentDevice.LastSeenAt)</div>
+                <div class="muted">@DeviceTimestampFormatter.FormatLastUsed(CurrentDevice.LastUsedAt)</div>
             </div>
             <div class="actions">
                 @if (!ConfirmCurrentRemoval)
@@ -112,6 +113,7 @@ else
                             <div class="muted">@device.Status · @device.Id</div>
                             <div><a class="link" href="@device.McpUrl" target="_blank" rel="noopener noreferrer">@device.McpUrl</a></div>
                             <div class="muted">@FormatLastSeen(device.LastSeenAt)</div>
+                            <div class="muted">@DeviceTimestampFormatter.FormatLastUsed(device.LastUsedAt)</div>
                             <div class="actions">
                                 @if (ConfirmRevokeId == device.Id)
                                 {

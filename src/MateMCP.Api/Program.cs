@@ -571,6 +571,9 @@ static async Task EnsureDatabaseAsync(IServiceProvider services, IConfiguration 
     await DatabaseSchemaUpgrade.EnsureExternalLoginsAsync(
         db,
         c["MateMCP:DatabaseProvider"]?.ToLowerInvariant() ?? "sqlite");
+    await DatabaseSchemaUpgrade.EnsureAgentLastUsedAsync(
+        db,
+        c["MateMCP:DatabaseProvider"]?.ToLowerInvariant() ?? "sqlite");
 
     var email = c["MateMCP:BootstrapAdminEmail"]?.Trim();
     var password = c["MateMCP:BootstrapAdminPassword"];
