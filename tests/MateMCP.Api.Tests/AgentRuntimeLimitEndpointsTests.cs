@@ -92,7 +92,17 @@ public sealed class AgentRuntimeLimitEndpointsTests
         Assert.Equal(3, root.GetProperty("clients").GetProperty("mcp_chatgpt").GetProperty("maxConcurrentRequests").GetInt32());
         Assert.Equal(60, root.GetProperty("clients").GetProperty("mcp_chatgpt").GetProperty("requestsPerMinute").GetInt32());
 
+        var version = root.GetProperty("version").GetInt64();
+        using var futureAck = await client.PostAsync($"/api/agents/agt_runtime_limits/runtime-limits/applied?version={version + 1}", null);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, futureAck.StatusCode);
+        using var agentAck = await client.PostAsync($"/api/agents/agt_runtime_limits/runtime-limits/applied?version={version}", null);
+        Assert.Equal(System.Net.HttpStatusCode.NoContent, agentAck.StatusCode);
+        using var duplicateAck = await client.PostAsync($"/api/agents/agt_runtime_limits/runtime-limits/applied?version={version}", null);
+        Assert.Equal(System.Net.HttpStatusCode.NoContent, duplicateAck.StatusCode);
+
         client.DefaultRequestHeaders.Authorization = null;
+        using var unauthorizedAck = await client.PostAsync($"/api/agents/agt_runtime_limits/runtime-limits/applied?version={version}", null);
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, unauthorizedAck.StatusCode);
         using var unauthorizedAgentResponse = await client.GetAsync("/api/agents/agt_runtime_limits/runtime-limits");
         Assert.Equal(System.Net.HttpStatusCode.Unauthorized, unauthorizedAgentResponse.StatusCode);
 
@@ -100,13 +110,22 @@ public sealed class AgentRuntimeLimitEndpointsTests
         using var unauthorizedRelayResponse = await client.GetAsync("/internal/relay/runtime-limits");
         Assert.Equal(System.Net.HttpStatusCode.Unauthorized, unauthorizedRelayResponse.StatusCode);
 
+        using var unauthorizedRelayAck = await client.PostAsync($"/internal/relay/runtime-limits/applied?version={version}", null);
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, unauthorizedRelayAck.StatusCode);
         client.DefaultRequestHeaders.Remove("X-MateMCP-Internal-Key");
         client.DefaultRequestHeaders.Add("X-MateMCP-Internal-Key", "internal-test-key");
+        using var relayAck = await client.PostAsync($"/internal/relay/runtime-limits/applied?version={version}", null);
+        Assert.Equal(System.Net.HttpStatusCode.NoContent, relayAck.StatusCode);
         using var relayResponse = await client.GetAsync("/internal/relay/runtime-limits");
         relayResponse.EnsureSuccessStatusCode();
         using var relayJson = JsonDocument.Parse(await relayResponse.Content.ReadAsStringAsync());
         Assert.Equal(12, relayJson.RootElement.GetProperty("agents").GetProperty("agt_runtime_limits")
             .GetProperty("agent").GetProperty("maxConcurrentRequests").GetInt32());
+        await using var verify = app.Services.CreateAsyncScope();
+        var verifyDb = verify.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Equal(1, await verifyDb.AuditEvents.CountAsync(x => x.EventType == "admin.runtime_limits.agent_applied" && x.AgentDeviceId == agentId));
+        Assert.Equal(1, await verifyDb.AuditEvents.CountAsync(x => x.EventType == "admin.runtime_limits.relay_applied" && x.AgentDeviceId == null));
+        Assert.Equal(version, relayJson.RootElement.GetProperty("version").GetInt64());
     }
 
     private static string Hash(string value)

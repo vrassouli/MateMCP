@@ -36,7 +36,10 @@ Browser automation and native Computer Use remain a single shared resource prote
 - Portal: /admin/limits (requires the admin policy and antiforgery token).
 - Persistence: AgentRuntimeLimitPolicies with system, agent, and client scopes.
 - Client directory: AgentRuntimeClients, populated from validated runtime activity. It stores a stable grant key and display name, not OAuth tokens or raw grant identifiers.
-- Audit: each successful policy change writes admin.runtime_limits.updated.
+- Audit: each successful policy change writes admin.runtime_limits.updated with the acting administrator, scope, previous stored values, new stored values, and application=pending. Null override values mean inheritance (or built-in defaults if no system policy existed).
+- After successful application, the authenticated Agent and Relay acknowledge the version at their respective runtime-limits/applied endpoints. Failed acknowledgements are retried on subsequent polls; duplicate/older versions are ignored by the API.
+- The portal displays the desired policy version and last acknowledged version and timestamp for the selected Agent and the last reporting Relay instance. This is historical application confirmation, not a live connectivity or all-Relay-replicas guarantee.
+- Snapshot reads retry on a subsequent poll if a policy change is detected between version and policy reads.
 - Agent snapshot: GET /api/agents/{agentId}/runtime-limits, authenticated with the enrolled Agent device credential.
 - Relay snapshot: GET /internal/relay/runtime-limits, authenticated with the configured internal API key.
 - Agent and Relay poll every 20 seconds. Snapshot versions are based on the monotonic audit-event ID; stale or duplicate versions are ignored.

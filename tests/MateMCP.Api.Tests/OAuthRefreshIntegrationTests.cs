@@ -1539,6 +1539,13 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
         Assert.Equal(96, policy.MaxPendingRequests);
         Assert.Equal(600, policy.RequestsPerMinute);
         Assert.Equal(10, policy.MaxConcurrentRequestsPerClient);
+        var limitAudit = await verifyDb.AuditEvents.AsNoTracking()
+            .Where(x => x.EventType == "admin.runtime_limits.updated")
+            .OrderByDescending(x => x.Id).FirstAsync();
+        Assert.Contains("previous=", limitAudit.Detail, StringComparison.Ordinal);
+        Assert.Contains("new=", limitAudit.Detail, StringComparison.Ordinal);
+        Assert.Contains("\"MaxConcurrentRequests\":20", limitAudit.Detail, StringComparison.Ordinal);
+        Assert.Contains("application=pending", limitAudit.Detail, StringComparison.Ordinal);
         Assert.True(await verifyDb.AuditEvents.AnyAsync(x =>
             x.UserId == _adminId && x.EventType == "admin.runtime_limits.updated" && x.Detail.Contains("scope=system")));
         Assert.DoesNotContain("CredentialHash", html, StringComparison.Ordinal);

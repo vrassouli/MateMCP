@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using MateMCP.Api.Data;
 using Microsoft.EntityFrameworkCore;
 using OpenIddict.Abstractions;
@@ -37,8 +38,24 @@ public static class PortalRuntimeLimitEndpoints
             var clientPolicy = selectedAgent is null || selectedClient is null ? null :
                 policies.SingleOrDefault(x => x.ScopeKey == ClientScopeKey(selectedAgent.Id, selectedClient.ClientKey));
 
+            var version = await db.AuditEvents.Where(x => x.EventType == PolicyAuditEvent)
+                .Select(x => (long?)x.Id).MaxAsync(context.RequestAborted) ?? 0;
+            var relayAck = await db.AuditEvents.AsNoTracking()
+                .Where(x => x.EventType == "admin.runtime_limits.relay_applied" && x.AgentDeviceId == null)
+                .OrderByDescending(x => x.Id).FirstOrDefaultAsync(context.RequestAborted);
+            var agentAck = selectedAgent is null ? null : await db.AuditEvents.AsNoTracking()
+                .Where(x => x.EventType == "admin.runtime_limits.agent_applied" && x.AgentDeviceId == selectedAgent.Id)
+                .OrderByDescending(x => x.Id).FirstOrDefaultAsync(context.RequestAborted);
+            var applicationStatus = $"""
+                <section class="portal-section limits-section">
+                  <div class="portal-section-header"><div><h2>Configuration application status</h2><p>Desired version: {version}. Last reported application, not live connectivity.</p></div></div>
+                  <p><strong>Selected Agent:</strong> {PortalUi.H(DescribeApplication(agentAck, version))}</p>
+                  <p><strong>Relay (last reporting instance):</strong> {PortalUi.H(DescribeApplication(relayAck, version))}</p>
+                </section>
+                """;
+
             var body = RenderPage(agents, selectedAgent, systemPolicy, agentPolicy, effective,
-                knownClients, selectedClient, clientPolicy, notice, error);
+                knownClients, selectedClient, clientPolicy, notice, error, applicationStatus);
             return PortalUi.AppPage(context, "Runtime limits",
                 principal.Identity?.Name ?? "MateMCP administrator", body, "admin");
         });
@@ -49,6 +66,7 @@ public static class PortalRuntimeLimitEndpoints
             var policy = await db.AgentRuntimeLimitPolicies.SingleOrDefaultAsync(
                 x => x.ScopeKey == SystemScopeKey, context.RequestAborted)
                 ?? new AgentRuntimeLimitPolicy { ScopeKey = SystemScopeKey, Scope = "system" };
+            var previous = DescribePolicy(policy);
             ReadAgentValues(form, policy);
             ReadClientDefaults(form, policy);
             if (RuntimeLimitPolicyValidation.ValidateSystem(policy).Count > 0)
@@ -60,7 +78,7 @@ public static class PortalRuntimeLimitEndpoints
             policy.UpdatedAt = DateTimeOffset.UtcNow;
             policy.UpdatedByUserId = CurrentUserId(principal);
             if (db.Entry(policy).State == EntityState.Detached) db.AgentRuntimeLimitPolicies.Add(policy);
-            await SaveAuditAsync(db, principal, "system", null, null, context.RequestAborted);
+            await SaveAuditAsync(db, principal, "system", null, null, previous, DescribePolicy(policy), context.RequestAborted);
             return Results.Redirect("/admin/limits?notice=system-saved");
         });
 
@@ -76,6 +94,7 @@ public static class PortalRuntimeLimitEndpoints
             var policy = await db.AgentRuntimeLimitPolicies.SingleOrDefaultAsync(
                 x => x.ScopeKey == scopeKey, context.RequestAborted)
                 ?? new AgentRuntimeLimitPolicy { ScopeKey = scopeKey, Scope = "agent", AgentDeviceId = agent.Id };
+            var previous = DescribePolicy(policy);
             ReadAgentValues(form, policy);
             ReadClientDefaults(form, policy);
             if (ValidateOptionalPolicy(policy).Count > 0)
@@ -93,7 +112,7 @@ public static class PortalRuntimeLimitEndpoints
             else if (db.Entry(policy).State == EntityState.Detached)
                 db.AgentRuntimeLimitPolicies.Add(policy);
 
-            await SaveAuditAsync(db, principal, "agent", agent.PublicId, null, context.RequestAborted);
+            await SaveAuditAsync(db, principal, "agent", agent.PublicId, null, previous, DescribePolicy(policy), context.RequestAborted);
             return Results.Redirect($"/admin/limits?agentId={Uri.EscapeDataString(publicId)}&notice=agent-saved");
         });
 
@@ -114,6 +133,7 @@ public static class PortalRuntimeLimitEndpoints
             var policy = await db.AgentRuntimeLimitPolicies.SingleOrDefaultAsync(
                 x => x.ScopeKey == scopeKey, context.RequestAborted)
                 ?? new AgentRuntimeLimitPolicy { ScopeKey = scopeKey, Scope = "client", AgentDeviceId = agent.Id, ClientKey = clientKey };
+            var previous = DescribePolicy(policy);
             policy.MaxConcurrentRequests = ReadOptionalInt(form, "maxConcurrentRequests");
             policy.MaxPendingRequests = ReadOptionalInt(form, "maxPendingRequests");
             policy.RequestsPerMinute = ReadOptionalInt(form, "requestsPerMinute");
@@ -135,7 +155,7 @@ public static class PortalRuntimeLimitEndpoints
             else if (db.Entry(policy).State == EntityState.Detached)
                 db.AgentRuntimeLimitPolicies.Add(policy);
 
-            await SaveAuditAsync(db, principal, "client", agent.PublicId, clientKey, context.RequestAborted);
+            await SaveAuditAsync(db, principal, "client", agent.PublicId, clientKey, previous, DescribePolicy(policy), context.RequestAborted);
             return Results.Redirect($"/admin/limits?agentId={Uri.EscapeDataString(publicId)}&clientKey={Uri.EscapeDataString(clientKey)}&notice=client-saved");
         });
     }
@@ -144,7 +164,7 @@ public static class PortalRuntimeLimitEndpoints
         IReadOnlyList<AgentDevice> agents, AgentDevice? selectedAgent,
         AgentRuntimeLimitPolicy? systemPolicy, AgentRuntimeLimitPolicy? agentPolicy,
         AgentRuntimeLimitsSnapshot effective, IReadOnlyList<KnownClient> knownClients,
-        KnownClient? selectedClient, AgentRuntimeLimitPolicy? clientPolicy, string? notice, string? error)
+        KnownClient? selectedClient, AgentRuntimeLimitPolicy? clientPolicy, string? notice, string? error, string applicationStatus)
     {
         var noticeMarkup = notice switch
         {
@@ -248,6 +268,7 @@ public static class PortalRuntimeLimitEndpoints
             {PortalUi.PageHeading("Administration", "Runtime capacity & limits", "Configure system defaults, Agent overrides, and per-client fairness limits. Settings are validated and persisted centrally.", """<a class="button button-ghost" href="/admin">Back to administration</a>""")}
             {noticeMarkup}
             {errorMarkup}
+            {applicationStatus}
             {systemForm}
             {agentSection}
             {clientSection}
@@ -331,14 +352,34 @@ public static class PortalRuntimeLimitEndpoints
             .OrderBy(x => x.ClientName, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
+    private static string DescribeApplication(AuditEvent? acknowledgement, long desiredVersion)
+    {
+        if (acknowledgement is null || !long.TryParse(acknowledgement.Detail, out var applied))
+            return "Not acknowledged";
+        var state = applied == desiredVersion ? "Acknowledged" : "Pending newer version";
+        return $"{state}: version {applied}, {acknowledgement.CreatedAt:u}";
+    }
+
+    private static string DescribePolicy(AgentRuntimeLimitPolicy policy)
+        => JsonSerializer.Serialize(new
+        {
+            policy.MaxConcurrentRequests,
+            policy.MaxPendingRequests,
+            policy.RequestsPerMinute,
+            policy.MaxShellSessions,
+            policy.MaxConcurrentRequestsPerClient,
+            policy.MaxPendingRequestsPerClient,
+            policy.RequestsPerMinutePerClient,
+            policy.MaxShellSessionsPerClient
+        });
     private static async Task SaveAuditAsync(ControlPlaneDbContext db, ClaimsPrincipal principal,
-        string scope, string? agentPublicId, string? clientKey, CancellationToken ct)
+        string scope, string? agentPublicId, string? clientKey, string previous, string next, CancellationToken ct)
     {
         db.AuditEvents.Add(new AuditEvent
         {
             UserId = CurrentUserId(principal),
             EventType = PolicyAuditEvent,
-            Detail = $"scope={scope}; agent={agentPublicId ?? "all"}; client={clientKey ?? "all"}",
+            Detail = $"scope={scope}; agent={agentPublicId ?? "all"}; client={clientKey ?? "all"}; previous={previous}; new={next}; application=pending",
             CreatedAt = DateTimeOffset.UtcNow
         });
         await db.SaveChangesAsync(ct);

@@ -14,6 +14,7 @@ public sealed class RelayRuntimeLimitsSyncService(
     AgentRegistry registry,
     ILogger<RelayRuntimeLimitsSyncService> logger) : BackgroundService
 {
+    private long _acknowledgedVersion = -1;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -45,6 +46,12 @@ public sealed class RelayRuntimeLimitsSyncService(
             var snapshot = await response.Content.ReadFromJsonAsync<RelayRuntimeLimitsSnapshot>(Json, ct);
             if (snapshot is not null && registry.ApplyRuntimeLimits(snapshot))
                 logger.LogInformation("Relay runtime limits synchronized: version={Version}; AgentOverrides={AgentCount}.", snapshot.Version, snapshot.Agents.Count);
+            if (snapshot is not null && registry.RuntimeLimitsVersion == snapshot.Version &&
+                _acknowledgedVersion != snapshot.Version)
+            {
+                using var ack = await client.PostAsync($"internal/relay/runtime-limits/applied?version={snapshot.Version}", null, ct);
+                if (ack.IsSuccessStatusCode) _acknowledgedVersion = snapshot.Version;
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException or UriFormatException)

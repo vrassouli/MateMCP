@@ -19,8 +19,10 @@ public static class AgentRuntimeLimitEndpoints
             var agent = await AuthenticateAgentAsync(context, agentId, db);
             if (agent is null) return Results.Unauthorized();
 
-            var policies = await db.AgentRuntimeLimitPolicies.AsNoTracking().ToListAsync(context.RequestAborted);
             var version = await GetVersionAsync(db, context.RequestAborted);
+            var policies = await db.AgentRuntimeLimitPolicies.AsNoTracking().ToListAsync(context.RequestAborted);
+            if (version != await GetVersionAsync(db, context.RequestAborted))
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             var snapshot = BuildAgentSnapshot(agent.Id, policies, version);
             return Results.Ok(snapshot);
         });
@@ -36,8 +38,10 @@ public static class AgentRuntimeLimitEndpoints
                 .Where(x => !x.IsRevoked && x.Owner != null && !x.Owner.IsDisabled)
                 .Select(x => new { x.Id, x.PublicId })
                 .ToListAsync(context.RequestAborted);
-            var policies = await db.AgentRuntimeLimitPolicies.AsNoTracking().ToListAsync(context.RequestAborted);
             var version = await GetVersionAsync(db, context.RequestAborted);
+            var policies = await db.AgentRuntimeLimitPolicies.AsNoTracking().ToListAsync(context.RequestAborted);
+            if (version != await GetVersionAsync(db, context.RequestAborted))
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             var defaults = RuntimeLimitPolicyResolver.Resolve(
                 policies.SingleOrDefault(x => x.ScopeKey == "system"),
                 null,
@@ -49,6 +53,42 @@ public static class AgentRuntimeLimitEndpoints
                 StringComparer.Ordinal);
             return Results.Ok(new RelayRuntimeLimitsSnapshot(version, defaults, snapshots));
         });
+
+        app.MapPost("/api/agents/{agentId}/runtime-limits/applied", async (
+            string agentId, long version, HttpContext context, ControlPlaneDbContext db) =>
+        {
+            var agent = await AuthenticateAgentAsync(context, agentId, db);
+            if (agent is null) return Results.Unauthorized();
+            return await RecordAppliedAsync(db, agent.Id, version, context.RequestAborted);
+        });
+
+        app.MapPost("/internal/relay/runtime-limits/applied", async (
+            long version, HttpContext context, ControlPlaneDbContext db) =>
+        {
+            if (string.IsNullOrWhiteSpace(internalKey) || !SecretEquals(context.Request.Headers["X-MateMCP-Internal-Key"].ToString(), internalKey))
+                return Results.Unauthorized();
+            return await RecordAppliedAsync(db, null, version, context.RequestAborted);
+        });
+    }
+
+    private static async Task<IResult> RecordAppliedAsync(ControlPlaneDbContext db, Guid? agentId,
+        long version, CancellationToken ct)
+    {
+        var expected = await GetVersionAsync(db, ct);
+        if (version < 0 || version > expected) return Results.BadRequest();
+        var eventType = agentId.HasValue ? "admin.runtime_limits.agent_applied" : "admin.runtime_limits.relay_applied";
+        var detail = version.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var latest = await db.AuditEvents.AsNoTracking()
+            .Where(x => x.EventType == eventType && x.AgentDeviceId == agentId)
+            .OrderByDescending(x => x.Id).Select(x => x.Detail).FirstOrDefaultAsync(ct);
+        if (long.TryParse(latest, out var recorded) && recorded >= version) return Results.NoContent();
+        db.AuditEvents.Add(new AuditEvent
+        {
+            AgentDeviceId = agentId, EventType = eventType, Detail = detail,
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync(ct);
+        return Results.NoContent();
     }
 
     private static AgentRuntimeLimitsSnapshot BuildAgentSnapshot(

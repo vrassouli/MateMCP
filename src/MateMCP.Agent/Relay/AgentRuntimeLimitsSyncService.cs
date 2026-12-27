@@ -14,6 +14,8 @@ public sealed class AgentRuntimeLimitsSyncService(
     AgentRuntimeLimitsProvider limits,
     ILogger<AgentRuntimeLimitsSyncService> logger) : BackgroundService
 {
+    private long _acknowledgedVersion = -1;
+    private string? _acknowledgedDevice;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(20);
 
@@ -55,6 +57,16 @@ public sealed class AgentRuntimeLimitsSyncService(
                 logger.LogInformation(
                     "Agent runtime limits synchronized: version={Version}; agentConcurrency={AgentConcurrency}; clientOverrides={ClientOverrideCount}.",
                     snapshot.Version, snapshot.Agent.MaxConcurrentRequests, snapshot.Clients.Count);
+            if (snapshot is not null && limits.Current.Version == snapshot.Version &&
+                (_acknowledgedDevice != deviceId || _acknowledgedVersion != snapshot.Version))
+            {
+                using var ack = await client.PostAsync($"api/agents/{Uri.EscapeDataString(deviceId)}/runtime-limits/applied?version={snapshot.Version}", null, ct);
+                if (ack.IsSuccessStatusCode)
+                {
+                    _acknowledgedDevice = deviceId;
+                    _acknowledgedVersion = snapshot.Version;
+                }
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or UriFormatException or InvalidOperationException)

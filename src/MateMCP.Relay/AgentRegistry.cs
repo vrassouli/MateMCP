@@ -35,6 +35,8 @@ public sealed class AgentRegistry
             new Dictionary<string, RelayAgentRuntimeLimits>(StringComparer.OrdinalIgnoreCase));
     }
 
+    public long RuntimeLimitsVersion => Volatile.Read(ref _runtimeLimits).Version;
+
     public bool ApplyRuntimeLimits(RelayRuntimeLimitsSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
