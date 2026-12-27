@@ -32,6 +32,7 @@
     <PackageReference Include="Bluent.UI" />
     <!-- Bluent.UI 2.1.2 permits WebUtilities 10.0.7; pin the patched standalone package until Bluent raises its minimum dependency. -->
     <PackageReference Include="Microsoft.AspNetCore.WebUtilities" />
+    <PackageReference Include="Microsoft.Extensions.Validation" />
   </ItemGroup>
 
   <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
