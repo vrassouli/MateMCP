@@ -10,7 +10,7 @@ MateMCP helps you get more useful work from the AI plan you already pay for. Whe
 
 Bring your own AI. Connect ChatGPT, Claude, Grok, or another compatible MCP client to an enrolled MateMCP Agent. The Agent can work with project files, shells, browsers, desktop applications, attachments, secrets, and durable project context while MateMCP keeps access scoped, authenticated, observable, and approval-aware.
 
-The public website at **matemcp.com** is the product and onboarding surface. The authenticated account portal at **api.matemcp.com** handles account access, enrolled devices, approvals, and administration. The normal desktop experience remains simple: install MateMCP Desktop, enroll the device, copy its MCP URL into your AI client, and authorize it with OAuth. You do not copy Agent credentials or expose local ports to the Internet.
+The public website at **matemcp.com** is the product and onboarding surface, with direct Windows and macOS downloads. The authenticated account portal at **api.matemcp.com** handles account access, enrolled devices, approvals, and administration. Install MateMCP Desktop, open Companion, and sign in from its first-run welcome screen. The browser completes account sign-in and securely returns to the local Companion; no device code or manual approval URL needs to be copied. Companion then shows the connected account and device status. Copy the device MCP URL into your AI client and complete OAuth there. You do not copy Agent credentials or expose local ports to the Internet.
 
 ## Why MateMCP?
 
@@ -81,14 +81,14 @@ See [`docs/security.md`](docs/security.md) and [`docs/approval.md`](docs/approva
 
 ## Quick start
 
-1. Create or sign in to your MateMCP account at **[api.matemcp.com](https://api.matemcp.com)**.
-2. **Install MateMCP Desktop** for your computer using one of the commands below.
-3. Open Companion and finish **device enrollment** if prompted.
-4. Copy the Agent's unique MCP URL, for example `https://relay.matemcp.com/mcp/agt_...`.
-5. Add that URL to ChatGPT, Claude, Grok, or another MCP-capable AI client.
-6. Complete OAuth with the same MateMCP account that owns the Agent.
-7. Try a safe first task, such as asking the AI to list a configured project or inspect a file.
-8. Review approvals in Companion or the account portal when a sensitive operation requires consent.
+1. **Download MateMCP Desktop** for Windows or macOS from [matemcp.com](https://matemcp.com/#download). The package includes Companion and the local Agent.
+2. Install and open **MateMCP Companion**. On first run, choose **Log in**.
+3. Your browser opens the MateMCP sign-in page. Sign in with an existing account or create one with Google or another enabled verified identity provider. Companion completes device enrollment automatically when you finish.
+4. Confirm the connected account and device in Companion. No Device Code, manual approval URL, or Agent credential needs to be copied.
+5. Copy the device's unique MCP URL, for example `https://relay.matemcp.com/mcp/agt_...`, from Companion or the account portal.
+6. Add that URL to ChatGPT, Claude, Grok, or another MCP-capable AI client.
+7. Complete OAuth in the AI client with the same MateMCP account that owns the device.
+8. Try a safe first task, such as asking the AI to list a configured project or inspect a file. Review approvals in Companion or the account portal when a sensitive operation requires consent.
 
 > **After an Agent update that adds or changes MCP tools:** some clients can retain a previous tool snapshot. For ChatGPT, see [ChatGPT MCP tool refresh after Agent updates](docs/chatgpt-tool-refresh.md).
 

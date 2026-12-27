@@ -9,7 +9,14 @@ namespace MateMCP.Agent.Security;
 
 public sealed record LocalAccessCredential(string Token);
 
-public sealed class AgentCredentialStore
+public interface IAgentCredentialStore
+{
+    Task SaveAsync(string agentId, string credential, CancellationToken ct);
+    Task<string?> GetAsync(string agentId, CancellationToken ct);
+    Task DeleteAsync(string agentId, CancellationToken ct);
+}
+
+public sealed class AgentCredentialStore : IAgentCredentialStore
 {
     private const string Service = "MateMCP.Agent";
     private const string LocalAccessAccount = "local-access-token";

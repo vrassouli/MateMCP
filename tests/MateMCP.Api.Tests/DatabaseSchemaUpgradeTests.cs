@@ -6,6 +6,59 @@ using Microsoft.EntityFrameworkCore;
 public sealed class DatabaseSchemaUpgradeTests
 {
     [Fact]
+    public async Task EnsureNativeEnrollmentAsync_AddsAuthorizationColumnsAndIndexesToExistingDatabases()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<ControlPlaneDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var db = new ControlPlaneDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        await db.Database.ExecuteSqlRawAsync("""
+            DROP INDEX "IX_Enrollments_NativeRequestHash";
+            DROP INDEX "IX_Enrollments_NativeAuthorizationCodeHash";
+            ALTER TABLE "Enrollments" DROP COLUMN "NativeRequestHash";
+            ALTER TABLE "Enrollments" DROP COLUMN "NativeCodeChallenge";
+            ALTER TABLE "Enrollments" DROP COLUMN "NativeCallbackUri";
+            ALTER TABLE "Enrollments" DROP COLUMN "NativeStateHash";
+            ALTER TABLE "Enrollments" DROP COLUMN "RecoverAgentId";
+            ALTER TABLE "Enrollments" DROP COLUMN "NativeAuthorizationCodeHash";
+            ALTER TABLE "Enrollments" DROP COLUMN "NativeAuthorizationCodeExpiresAt";
+            """);
+
+        await DatabaseSchemaUpgrade.EnsureNativeEnrollmentAsync(db, "sqlite");
+        await DatabaseSchemaUpgrade.EnsureNativeEnrollmentAsync(db, "sqlite");
+
+        var columns = new List<string>();
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "PRAGMA table_info('Enrollments');";
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) columns.Add(reader.GetString(1));
+        }
+
+        Assert.Contains("NativeRequestHash", columns);
+        Assert.Contains("NativeCodeChallenge", columns);
+        Assert.Contains("NativeCallbackUri", columns);
+        Assert.Contains("NativeStateHash", columns);
+        Assert.Contains("RecoverAgentId", columns);
+        Assert.Contains("NativeAuthorizationCodeHash", columns);
+        Assert.Contains("NativeAuthorizationCodeExpiresAt", columns);
+
+        var indexes = new List<string>();
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "PRAGMA index_list('Enrollments');";
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) indexes.Add(reader.GetString(1));
+        }
+
+        Assert.Contains("IX_Enrollments_NativeRequestHash", indexes);
+        Assert.Contains("IX_Enrollments_NativeAuthorizationCodeHash", indexes);
+    }
+    [Fact]
     public async Task EnsureAgentApiKeysAsync_CreatesTheTableAndUniqueIndexesForExistingDatabases()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");

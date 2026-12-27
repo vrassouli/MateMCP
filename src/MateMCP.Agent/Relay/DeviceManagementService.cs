@@ -22,11 +22,11 @@ public sealed class DeviceManagementService(
         var current = options.CurrentValue;
         var currentId = current.Relay.DeviceId;
         if (string.IsNullOrWhiteSpace(currentId))
-            return new DeviceManagementStatus(false, current.Relay.EnrollmentSuppressed, null, []);
+            return new DeviceManagementStatus(false, current.Relay.EnrollmentSuppressed, null, [], AccountEmail: current.Relay.AccountEmail);
 
         var credential = await credentials.GetAsync(currentId, ct);
         if (string.IsNullOrWhiteSpace(credential))
-            return new DeviceManagementStatus(false, current.Relay.EnrollmentSuppressed, currentId, []);
+            return new DeviceManagementStatus(false, current.Relay.EnrollmentSuppressed, currentId, [], AccountEmail: current.Relay.AccountEmail);
 
         using var client = CreateClient(current, credential);
         var requestPath = $"api/agents/{Uri.EscapeDataString(currentId)}/devices";
@@ -35,24 +35,24 @@ public sealed class DeviceManagementService(
             using var response = await client.GetAsync(requestPath, ct);
             if (response.StatusCode == HttpStatusCode.Unauthorized)
                 return new DeviceManagementStatus(false, current.Relay.EnrollmentSuppressed, currentId, [],
-                    "The control plane rejected this device credential. Remove this device and enroll it again.");
+                    "The control plane rejected this device credential. Remove this device and enroll it again.", current.Relay.AccountEmail);
 
             if (!response.IsSuccessStatusCode)
             {
                 var detail = await ReadResponseDetailAsync(response, ct);
                 var message = $"Control-plane device lookup {requestPath} returned {(int)response.StatusCode} ({response.ReasonPhrase}){detail}.";
                 logger.LogWarning("{Message}", message);
-                return new DeviceManagementStatus(true, current.Relay.EnrollmentSuppressed, currentId, [], message);
+                return new DeviceManagementStatus(true, current.Relay.EnrollmentSuppressed, currentId, [], message, current.Relay.AccountEmail);
             }
 
             var devices = await response.Content.ReadFromJsonAsync<List<ManagedDevice>>(Json, ct) ?? [];
-            return new DeviceManagementStatus(true, current.Relay.EnrollmentSuppressed, currentId, devices);
+            return new DeviceManagementStatus(true, current.Relay.EnrollmentSuppressed, currentId, devices, AccountEmail: current.Relay.AccountEmail);
         }
         catch (HttpRequestException ex)
         {
             var message = $"Could not reach the MateMCP control plane for {requestPath}: {ex.Message}";
             logger.LogWarning(ex, "Device management lookup failed for {RequestPath}.", requestPath);
-            return new DeviceManagementStatus(true, current.Relay.EnrollmentSuppressed, currentId, [], message);
+            return new DeviceManagementStatus(true, current.Relay.EnrollmentSuppressed, currentId, [], message, current.Relay.AccountEmail);
         }
     }
 
@@ -161,14 +161,6 @@ public sealed class DeviceManagementService(
 
         return $"api/agents/{Uri.EscapeDataString(agentId)}/devices/{Uri.EscapeDataString(targetDeviceId)}/api-key";
     }
-    public void EnableEnrollment()
-    {
-        var current = options.CurrentValue;
-        if (!string.IsNullOrWhiteSpace(current.Relay.DeviceId))
-            throw new InvalidOperationException("Remove the current device before starting a new enrollment.");
-        enrollmentState.EnableEnrollment();
-    }
-
     private HttpClient CreateClient(MateOptions current, string credential)
     {
         var client = clients.CreateClient();
@@ -200,7 +192,8 @@ public sealed record DeviceManagementStatus(
     bool EnrollmentSuppressed,
     string? CurrentDeviceId,
     IReadOnlyList<ManagedDevice> Devices,
-    string? UpstreamError = null);
+    string? UpstreamError = null,
+    string? AccountEmail = null);
 
 public sealed record ManagedDevice(
     string Id,

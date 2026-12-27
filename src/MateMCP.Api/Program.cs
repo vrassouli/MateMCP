@@ -45,6 +45,7 @@ builder.Services.AddAntiforgery(o =>
     o.Cookie.HttpOnly = true;
     o.Cookie.SameSite = SameSiteMode.Strict;
     o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    o.HeaderName = "RequestVerificationToken";
 });
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(o =>
 {
@@ -120,7 +121,11 @@ app.Use(async (context, next) =>
             context.Response.Headers["Strict-Transport-Security"] = "max-age=31536000";
 
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-        context.Response.Headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
+        var referrerPolicy = context.Items.TryGetValue("MateMCP.ReferrerPolicy", out var configuredReferrerPolicy) &&
+            configuredReferrerPolicy is string policy
+            ? policy
+            : "strict-origin-when-cross-origin";
+        context.Response.Headers["Referrer-Policy"] = referrerPolicy;
         context.Response.Headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=()";
         var formActionSource = context.Items.TryGetValue(OAuthFormActionSourceItemKey, out var configuredFormActionSource) &&
             configuredFormActionSource is string source
@@ -171,6 +176,7 @@ await EnsureDatabaseAsync(app.Services, configuration);
 app.MapGet("/health", () => Results.Ok(new { service = "MateMCP.Api", status = "ok", database = provider }));
 app.MapGet("/", (ClaimsPrincipal user) => user.Identity?.IsAuthenticated == true ? Results.Redirect("/dashboard") : Results.Redirect("/login"));
 DeviceManagementEndpoints.Map(app, relayUrl);
+NativeEnrollmentEndpoints.Map(app, publicUrl, relayUrl);
 AgentApiKeyAuthenticationEndpoints.Map(app, internalKey);
 AgentActivityEndpoints.Map(app, internalKey);
 PortalDeviceEndpoints.Map(app, relayUrl);
@@ -183,7 +189,7 @@ app.MapGet("/register", (HttpContext context) =>
 {
     if (context.User.Identity?.IsAuthenticated == true) return Results.Redirect("/dashboard");
     var returnUrl = SafeReturnUrl(context.Request.Query["returnUrl"].ToString());
-    return Results.Redirect($"/login?returnUrl={Uri.EscapeDataString(returnUrl)}");
+    return PortalUi.AuthPage(context, registration: true, returnUrl);
 });
 app.MapPost("/register", () => Results.StatusCode(StatusCodes.Status410Gone));
 app.MapGet("/login", (HttpContext context) =>
@@ -207,8 +213,15 @@ app.MapPost("/login", async (HttpContext context, ControlPlaneDbContext db, IPas
 });
 app.MapPost("/logout", async (HttpContext context) =>
 {
+    var returnUrl = "/login";
+    if (context.Request.HasFormContentType)
+    {
+        var form = await context.Request.ReadFormAsync(context.RequestAborted);
+        var requestedReturnUrl = form["returnUrl"].ToString();
+        if (IsLocal(requestedReturnUrl)) returnUrl = requestedReturnUrl;
+    }
     await context.SignOutAsync();
-    return Results.Redirect("/login");
+    return Results.Redirect(returnUrl);
 });
 
 app.MapGet("/dashboard", async (HttpContext context, ClaimsPrincipal principal, ControlPlaneDbContext db) =>
@@ -304,7 +317,8 @@ app.MapPost("/api/enrollment/start", async (EnrollmentStart request, ControlPlan
     var recoverAgentId = string.IsNullOrWhiteSpace(request.RecoverAgentId) ? null : request.RecoverAgentId.Trim();
     if (recoverAgentId is not null && !IsAgentId(recoverAgentId)) return Results.BadRequest(new { error = "invalid_agent_id" });
     var raw = Token(32); var code = CreateUserCode();
-    db.Enrollments.Add(new EnrollmentSession { DeviceCodeHash = Hash(raw), UserCode = code, DeviceName = request.Name.Trim(), Platform = EncodeEnrollmentPlatform(request.Platform.Trim(), recoverAgentId), ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10) });
+    db.Enrollments.Add(new EnrollmentSession { DeviceCodeHash = Hash(raw), UserCode = code, DeviceName = request.Name.Trim(), Platform = request.Platform.Trim(),
+        RecoverAgentId = recoverAgentId, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10) });
     await db.SaveChangesAsync();
     return Results.Ok(new { deviceCode = raw, userCode = code, verificationUri = publicUrl + "/device", verificationUriComplete = publicUrl + "/device?code=" + code, interval = 3, expiresIn = 600 });
 });
@@ -361,7 +375,7 @@ app.MapPost("/device/approve", async (HttpContext context, ClaimsPrincipal princ
         return PortalUi.AppPage(context, "Add a device", principal.Identity?.Name ?? "MateMCP user", body, "device", StatusCodes.Status400BadRequest);
     }
 
-    var (_, recoverAgentId) = DecodeEnrollmentPlatform(enrollment.Platform);
+    var recoverAgentId = enrollment.RecoverAgentId;
     var userId = UserId(principal);
     if (recoverAgentId is not null)
     {
@@ -385,7 +399,8 @@ app.MapPost("/api/enrollment/token", async (EnrollmentToken request, ControlPlan
 {
     var deviceCodeHash = Hash(request.DeviceCode); var enrollment = await db.Enrollments.SingleOrDefaultAsync(x => x.DeviceCodeHash == deviceCodeHash); if (enrollment is null || enrollment.ExpiresAt <= DateTimeOffset.UtcNow) return Results.BadRequest(new { error = "expired_token" }); if (enrollment.ApprovedByUserId is null) return Results.StatusCode(428); if (enrollment.Consumed) return Results.BadRequest(new { error = "invalid_grant" });
     if (!await db.Users.AnyAsync(x => x.Id == enrollment.ApprovedByUserId.Value && !x.IsDisabled)) return Results.Forbid();
-    var (platform, recoverAgentId) = DecodeEnrollmentPlatform(enrollment.Platform);
+    var platform = enrollment.Platform;
+    var recoverAgentId = enrollment.RecoverAgentId;
     var credential = Token(48);
     AgentDevice agent;
     if (recoverAgentId is not null)
@@ -578,6 +593,9 @@ static async Task EnsureDatabaseAsync(IServiceProvider services, IConfiguration 
     await DatabaseSchemaUpgrade.EnsureAgentApiKeysAsync(
         db,
         c["MateMCP:DatabaseProvider"]?.ToLowerInvariant() ?? "sqlite");
+    await DatabaseSchemaUpgrade.EnsureNativeEnrollmentAsync(
+        db,
+        c["MateMCP:DatabaseProvider"]?.ToLowerInvariant() ?? "sqlite");
 
     var email = c["MateMCP:BootstrapAdminEmail"]?.Trim();
     var password = c["MateMCP:BootstrapAdminPassword"];
@@ -626,9 +644,6 @@ static async Task<AgentDevice?> AuthenticateAgent(HttpContext c, string id, Cont
 static bool SecretEquals(string a, string b) { var x = Encoding.UTF8.GetBytes(a); var y = Encoding.UTF8.GetBytes(b); return x.Length == y.Length && CryptographicOperations.FixedTimeEquals(x, y); }
 static bool TryAgentId(string resource, string relay, out string id) { var prefix = relay + "/mcp/"; id = resource.StartsWith(prefix, StringComparison.Ordinal) ? resource[prefix.Length..] : ""; return IsAgentId(id); }
 static bool IsAgentId(string id) => id.StartsWith("agt_", StringComparison.Ordinal) && id.Length > 4 && !id.Contains('/');
-const string RecoveryMarker = "\nMATEMCP_RECOVER:";
-static string EncodeEnrollmentPlatform(string platform, string? recoverAgentId) => recoverAgentId is null ? platform : platform + RecoveryMarker + recoverAgentId;
-static (string Platform, string? RecoverAgentId) DecodeEnrollmentPlatform(string value) { var index = value.LastIndexOf(RecoveryMarker, StringComparison.Ordinal); if (index < 0) return (value, null); var agentId = value[(index + RecoveryMarker.Length)..]; return IsAgentId(agentId) ? (value[..index], agentId) : (value, null); }
 static IResult RenderAgentSelectionPage(HttpContext context, IReadOnlyList<AgentDevice> agents)
 {
     context.Response.Headers.CacheControl = "no-store";

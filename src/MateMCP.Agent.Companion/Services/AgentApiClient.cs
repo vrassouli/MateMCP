@@ -51,9 +51,19 @@ public sealed class AgentApiClient : IDisposable
     public async Task<DeviceManagementStatus?> GetDevicesAsync(CancellationToken ct = default)
         => await _http.GetFromJsonAsync<DeviceManagementStatus>("devices", Json, ct);
 
-    public async Task EnableEnrollmentAsync(CancellationToken ct = default)
+    public async Task<NativeEnrollmentStartResult?> StartNativeEnrollmentAsync(CancellationToken ct = default)
     {
-        using var response = await _http.PostAsync("devices/enrollment/enable", null, ct);
+        using var response = await _http.PostAsync("devices/enrollment/start", null, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<NativeEnrollmentStartResult>(Json, ct);
+    }
+
+    public async Task<NativeEnrollmentStatus?> GetNativeEnrollmentStatusAsync(CancellationToken ct = default)
+        => await _http.GetFromJsonAsync<NativeEnrollmentStatus>("devices/enrollment/status", Json, ct);
+
+    public async Task CancelNativeEnrollmentAsync(CancellationToken ct = default)
+    {
+        using var response = await _http.DeleteAsync("devices/enrollment/pending", ct);
         response.EnsureSuccessStatusCode();
     }
 
@@ -270,14 +280,16 @@ public sealed record AgentPowerStatus(bool PreventSleepWhileInUse, bool Supporte
 public sealed record CompanionProjectInfo(string Id, string Name, string Root, bool Read, bool Write, bool Shell, bool Available);
 
 public sealed record DeviceApiKeyIssue(string ApiKey, DateTimeOffset CreatedAt);
+public sealed record NativeEnrollmentStartResult(string AuthorizationUrl, DateTimeOffset ExpiresAt);
+public sealed record NativeEnrollmentStatus(bool Pending, DateTimeOffset? ExpiresAt);
 public sealed record DeviceManagementStatus(bool Enrolled, bool EnrollmentSuppressed, string? CurrentDeviceId,
-    IReadOnlyList<ManagedDevice> Devices, string? UpstreamError = null);
+    IReadOnlyList<ManagedDevice> Devices, string? UpstreamError = null, string? AccountEmail = null);
 public sealed record ManagedDevice(string Id, string Name, string Platform, string Status, DateTimeOffset CreatedAt, DateTimeOffset? LastSeenAt, DateTimeOffset? LastUsedAt, string McpUrl, bool IsCurrent, string ApiKeyStatus = "none", DateTimeOffset? ApiKeyCreatedAt = null, DateTimeOffset? ApiKeyLastUsedAt = null);
 
 public sealed record DesktopBackgroundUpdateStatus(bool AutoUpdateEnabled, string State, string Message,
     DateTimeOffset? LastChangedAt, long InstalledAssetId, string? LastFailure);
 public sealed record DesktopUpdateReadiness(bool Ready, bool DrainHeld, int ActiveLeases, int InteractiveSessions, int PendingApprovals, string Message);
-public sealed record RelayStatus(bool Enabled, string? Url, string? DeviceId, bool EnrollmentSuppressed = false);
+public sealed record RelayStatus(bool Enabled, string? Url, string? DeviceId, bool EnrollmentSuppressed = false, string? AccountEmail = null);
 public sealed record PendingApproval(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, string Capability, string Target, string Summary, string? Risk = null, string? Effect = null);
 public sealed record UserSecretInfo(string Name, string? Description, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, int Kind, IReadOnlyList<string>? AllowedTools);
 public sealed record ShellSessionSnapshot(string SessionId, int ProcessId, string Output, int NextOffset, bool OutputTruncated, bool Exited,

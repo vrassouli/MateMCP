@@ -521,6 +521,43 @@ public sealed class CompanionInteractionRegressionTests
         Assert.Contains("/usr/bin/security", store, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void First_run_companion_uses_native_sign_in_and_keeps_the_app_usable_without_an_account()
+    {
+        var root = FindRepositoryRoot();
+        var main = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "Main.razor"));
+        var welcome = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "WelcomePanel.razor"));
+        var devices = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "DevicesPanel.razor"));
+        var client = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Services", "AgentApiClient.cs"));
+        var agentProgram = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent", "Program.cs"));
+        var enrollment = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent", "Relay", "NativeEnrollmentService.cs"));
+
+        Assert.Contains("@if (NeedsWelcome)", main, StringComparison.Ordinal);
+        Assert.Contains("<WelcomePanel OnContinue=", main, StringComparison.Ordinal);
+        Assert.Contains("Preferences.Default.Get(WelcomeDismissedPreference, false)", main, StringComparison.Ordinal);
+        Assert.Contains("Preferences.Default.Set(WelcomeDismissedPreference, true)", main, StringComparison.Ordinal);
+        Assert.DoesNotContain("OpenSignInAgainAsync", welcome, StringComparison.Ordinal);
+        Assert.Contains("CancelNativeEnrollmentAsync", welcome, StringComparison.Ordinal);
+        Assert.Contains("account-status-banner", main, StringComparison.Ordinal);
+        Assert.Contains("DeviceMcpUrl", main, StringComparison.Ordinal);
+        Assert.Contains("CopyDeviceMcpUrlAsync", main, StringComparison.Ordinal);
+        Assert.Contains("Clipboard.Default.SetTextAsync", main, StringComparison.Ordinal);
+        Assert.Contains("Copy this URL into your AI client", main, StringComparison.Ordinal);
+        Assert.Contains("Continue without signing in", welcome, StringComparison.Ordinal);
+        Assert.Contains("StartNativeEnrollmentAsync", welcome, StringComparison.Ordinal);
+        Assert.Contains("Browser.Default.OpenAsync", welcome, StringComparison.Ordinal);
+        Assert.Contains("GetStatusAsync", welcome, StringComparison.Ordinal);
+        Assert.DoesNotContain("DeviceCode", welcome, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Approve Device", welcome, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("StartNativeEnrollmentAsync", devices, StringComparison.Ordinal);
+        Assert.DoesNotContain("EnableEnrollmentAsync", devices, StringComparison.Ordinal);
+        Assert.Contains("devices/enrollment/start", client, StringComparison.Ordinal);
+        Assert.Contains("NativeEnrollmentService", agentProgram, StringComparison.Ordinal);
+        Assert.DoesNotContain("AddHostedService<EnrollmentService>", agentProgram, StringComparison.Ordinal);
+        Assert.Contains("UseUrls(\"http://127.0.0.1:0\")", enrollment, StringComparison.Ordinal);
+        Assert.Contains("CodeVerifier", enrollment, StringComparison.Ordinal);
+        Assert.Contains("127.0.0.1", enrollment, StringComparison.Ordinal);
+    }
     private static string FindRepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

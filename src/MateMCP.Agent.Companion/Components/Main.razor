@@ -3,7 +3,14 @@
 @inject AgentProcessController AgentProcess
 @inject CompanionLifecycleStore CompanionLifecycle
 @inject IJSRuntime JS
+@using Microsoft.Maui.Storage
 
+@if (NeedsWelcome)
+{
+    <WelcomePanel OnContinue="DismissWelcomeAsync" />
+}
+else
+{
 <div class="shell">
     <aside class="sidebar">
         <div class="brand">MateMCP Companion</div>
@@ -51,6 +58,15 @@
         </header>
 
         <div class="@ContentScrollClass">
+        @if (!string.IsNullOrWhiteSpace(Status?.Relay.DeviceId))
+        {
+            <div class="account-status-banner">
+                <span>Connected account</span>
+                <strong>@(Status?.Relay.AccountEmail ?? "MateMCP account")</strong>
+                <span class="muted">Device @Status?.Relay.DeviceId</span>
+            </div>
+        }
+
         @if (!string.IsNullOrWhiteSpace(Error))
         {
             <div class="error">@Error</div>
@@ -150,6 +166,7 @@
                                         <span class="muted copy-note">Copied</span>
                                     }
                                 </div>
+                                <div class="muted dashboard-card-note">Copy this URL into your AI client, then complete its OAuth authorization in the browser.</div>
                             }
                             else
                             {
@@ -555,6 +572,7 @@
     </main>
 </div>
 <Containers />
+}
 
 @code {
     private const string ControlPlaneUrl = "https://api.matemcp.com";
@@ -564,6 +582,9 @@
     private string? Error { get; set; }
     private AgentStatus? Status { get; set; }
     private bool AgentRunning { get; set; }
+    private const string WelcomeDismissedPreference = "matemcp.welcome.dismissed";
+    private bool _welcomeDismissed = Preferences.Default.Get(WelcomeDismissedPreference, false);
+    private bool NeedsWelcome => !_welcomeDismissed && (Status is null ? !AgentRunning : AgentRunning && Status.Relay.Enabled && string.IsNullOrWhiteSpace(Status.Relay.DeviceId));
     private bool LifecycleBusy { get; set; }
     private string? LifecycleMessage { get; set; }
     private AgentPowerStatus? PowerStatus { get; set; }
@@ -650,6 +671,13 @@
         "audit" => "Activity & Audit",
         _ => "Dashboard"
     };
+
+    private Task DismissWelcomeAsync()
+    {
+        _welcomeDismissed = true;
+        Preferences.Default.Set(WelcomeDismissedPreference, true);
+        return Task.CompletedTask;
+    }
 
     protected override async Task OnInitializedAsync()
     {
