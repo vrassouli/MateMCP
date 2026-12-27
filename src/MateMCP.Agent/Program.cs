@@ -176,7 +176,7 @@ app.MapGet("/status", (HttpContext context, Microsoft.Extensions.Options.IOption
         version = agentVersion,
         endpoint = $"{(current.AllowInsecureHttp ? "http" : "https")}://{current.BindAddress}:{current.Port}/mcp",
         management = $"http://127.0.0.1:{current.Port}/ui",
-        managementApi = new { revision = 6, capabilities = new[] { "projects-stable-id", "skills-memory", "global-skills-memory", "repository-skills", "desktop-update", "desktop-update-handoff", "agent-logs", "power-inhibition", "computer-use-preview" } },
+        managementApi = new { revision = 7, capabilities = new[] { "device-api-keys", "projects-stable-id", "skills-memory", "global-skills-memory", "repository-skills", "desktop-update", "desktop-update-handoff", "agent-logs", "power-inhibition", "computer-use-preview" } },
         configuration = userConfigPath,
         projects = projects.All.Select(p => p.Name).ToArray(),
         shellApproval = current.RequireShellApproval,
@@ -235,6 +235,48 @@ app.MapDelete("/devices/{deviceId}", async (string deviceId, HttpContext context
     catch (HttpRequestException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway); }
 });
 
+app.MapPost("/devices/{deviceId}/api-key", async (string deviceId, HttpContext context, DeviceManagementService devices, CancellationToken ct) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    try { return Results.Ok(await devices.CreateApiKeyAsync(deviceId, ct)); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway); }
+});
+app.MapPost("/devices/{deviceId}/api-key/renew", async (string deviceId, HttpContext context, DeviceManagementService devices, CancellationToken ct) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    try { return Results.Ok(await devices.RenewApiKeyAsync(deviceId, ct)); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway); }
+});
+app.MapPost("/devices/{deviceId}/api-key/revoke", async (string deviceId, HttpContext context, DeviceManagementService devices, CancellationToken ct) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    try
+    {
+        await devices.RevokeApiKeyAsync(deviceId, ct);
+        return Results.Ok(new { status = "revoked" });
+    }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway); }
+});
+app.MapDelete("/devices/{deviceId}/api-key", async (string deviceId, HttpContext context, DeviceManagementService devices, CancellationToken ct) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    try
+    {
+        await devices.DeleteApiKeyAsync(deviceId, ct);
+        return Results.Ok(new { status = "deleted" });
+    }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway); }
+});
 app.MapGet("/desktop-update", async (HttpContext context, BackgroundDesktopUpdateService updates, CancellationToken ct) =>
 {
     if (!IsLoopback(context)) return Results.NotFound();

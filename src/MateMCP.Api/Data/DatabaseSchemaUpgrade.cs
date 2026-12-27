@@ -194,4 +194,67 @@ public static class DatabaseSchemaUpgrade
 
         await db.SaveChangesAsync(cancellationToken);
     }
+
+    public static async Task EnsureAgentApiKeysAsync(
+        ControlPlaneDbContext db,
+        string provider,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.Equals(provider, "sqlite", StringComparison.OrdinalIgnoreCase))
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                """
+                CREATE TABLE IF NOT EXISTS "AgentApiKeys" (
+                    "Id" TEXT NOT NULL CONSTRAINT "PK_AgentApiKeys" PRIMARY KEY,
+                    "AgentDeviceId" TEXT NOT NULL,
+                    "KeyId" TEXT NOT NULL,
+                    "KeyHash" TEXT NOT NULL,
+                    "CreatedAt" TEXT NOT NULL,
+                    "LastUsedAt" TEXT NULL,
+                    "RevokedAt" TEXT NULL,
+                    CONSTRAINT "FK_AgentApiKeys_Agents_AgentDeviceId"
+                        FOREIGN KEY ("AgentDeviceId") REFERENCES "Agents" ("Id") ON DELETE CASCADE
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS "IX_AgentApiKeys_KeyId"
+                    ON "AgentApiKeys" ("KeyId");
+                CREATE UNIQUE INDEX IF NOT EXISTS "IX_AgentApiKeys_AgentDeviceId"
+                    ON "AgentApiKeys" ("AgentDeviceId");
+                """,
+                cancellationToken);
+            return;
+        }
+
+        if (string.Equals(provider, "sqlserver", StringComparison.OrdinalIgnoreCase))
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                """
+                IF OBJECT_ID(N'dbo.AgentApiKeys', N'U') IS NULL
+                BEGIN
+                    CREATE TABLE [dbo].[AgentApiKeys] (
+                        [Id] uniqueidentifier NOT NULL,
+                        [AgentDeviceId] uniqueidentifier NOT NULL,
+                        [KeyId] nvarchar(32) NOT NULL,
+                        [KeyHash] nvarchar(64) NOT NULL,
+                        [CreatedAt] datetimeoffset NOT NULL,
+                        [LastUsedAt] datetimeoffset NULL,
+                        [RevokedAt] datetimeoffset NULL,
+                        CONSTRAINT [PK_AgentApiKeys] PRIMARY KEY ([Id]),
+                        CONSTRAINT [FK_AgentApiKeys_Agents_AgentDeviceId]
+                            FOREIGN KEY ([AgentDeviceId]) REFERENCES [dbo].[Agents] ([Id]) ON DELETE CASCADE
+                    );
+                END;
+
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_AgentApiKeys_KeyId' AND [object_id] = OBJECT_ID(N'dbo.AgentApiKeys'))
+                    CREATE UNIQUE INDEX [IX_AgentApiKeys_KeyId] ON [dbo].[AgentApiKeys] ([KeyId]);
+
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_AgentApiKeys_AgentDeviceId' AND [object_id] = OBJECT_ID(N'dbo.AgentApiKeys'))
+                    CREATE UNIQUE INDEX [IX_AgentApiKeys_AgentDeviceId]
+                        ON [dbo].[AgentApiKeys] ([AgentDeviceId]);
+                """,
+                cancellationToken);
+            return;
+        }
+
+        throw new InvalidOperationException("Unsupported database provider for API-key schema upgrade.");
+    }
 }

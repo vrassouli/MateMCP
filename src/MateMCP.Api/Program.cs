@@ -171,6 +171,7 @@ await EnsureDatabaseAsync(app.Services, configuration);
 app.MapGet("/health", () => Results.Ok(new { service = "MateMCP.Api", status = "ok", database = provider }));
 app.MapGet("/", (ClaimsPrincipal user) => user.Identity?.IsAuthenticated == true ? Results.Redirect("/dashboard") : Results.Redirect("/login"));
 DeviceManagementEndpoints.Map(app, relayUrl);
+AgentApiKeyAuthenticationEndpoints.Map(app, internalKey);
 AgentActivityEndpoints.Map(app, internalKey);
 PortalDeviceEndpoints.Map(app, relayUrl);
 PortalConnectedAppEndpoints.Map(app);
@@ -572,6 +573,9 @@ static async Task EnsureDatabaseAsync(IServiceProvider services, IConfiguration 
         db,
         c["MateMCP:DatabaseProvider"]?.ToLowerInvariant() ?? "sqlite");
     await DatabaseSchemaUpgrade.EnsureAgentLastUsedAsync(
+        db,
+        c["MateMCP:DatabaseProvider"]?.ToLowerInvariant() ?? "sqlite");
+    await DatabaseSchemaUpgrade.EnsureAgentApiKeysAsync(
         db,
         c["MateMCP:DatabaseProvider"]?.ToLowerInvariant() ?? "sqlite");
 

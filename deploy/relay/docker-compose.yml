@@ -14,10 +14,20 @@ services:
       Relay__AuthorizationServerUrl: ${MATEMCP_API_PUBLIC_URL:-https://api.matemcp.com}
       Relay__ControlPlaneUrl: ${MATEMCP_API_INTERNAL_URL:-https://api.matemcp.com}
       Relay__InternalApiKey: ${MATEMCP_INTERNAL_API_KEY}
+      Relay__TrustedProxyAddresses__0: ${MATEMCP_RELAY_TRUSTED_PROXY_0:-127.0.0.1}
+      Relay__TrustedProxyAddresses__1: ${MATEMCP_RELAY_TRUSTED_PROXY_1:-::1}
+      Relay__TrustedProxyAddresses__2: ${MATEMCP_RELAY_NETWORK_GATEWAY:-172.31.240.1}
       Relay__MaxBodyBytes: ${MATEMCP_RELAY_MAX_BODY_BYTES:-4194304}
       Relay__RequestTimeoutSeconds: ${MATEMCP_RELAY_REQUEST_TIMEOUT_SECONDS:-120}
       Relay__AgentReconnectGraceSeconds: ${MATEMCP_RELAY_AGENT_RECONNECT_GRACE_SECONDS:-20}
       Relay__MaxPendingRequestsPerAgent: ${MATEMCP_RELAY_MAX_PENDING_REQUESTS_PER_AGENT:-32}
       Relay__ShutdownDrainSeconds: ${MATEMCP_RELAY_SHUTDOWN_DRAIN_SECONDS:-15}
     ports:
-      - "${MATEMCP_RELAY_BIND:-0.0.0.0}:${MATEMCP_RELAY_PORT:-8080}:8080"
+      - "${MATEMCP_RELAY_BIND:-127.0.0.1}:${MATEMCP_RELAY_PORT:-8080}:8080"
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${MATEMCP_RELAY_NETWORK_SUBNET:-172.31.240.0/24}
+          gateway: ${MATEMCP_RELAY_NETWORK_GATEWAY:-172.31.240.1}

@@ -37,6 +37,7 @@ else
                 <div><a class="link" href="@CurrentDevice.McpUrl" target="_blank" rel="noopener noreferrer">@CurrentDevice.McpUrl</a></div>
                 <div class="muted">@FormatLastSeen(CurrentDevice.LastSeenAt)</div>
                 <div class="muted">@DeviceTimestampFormatter.FormatLastUsed(CurrentDevice.LastUsedAt)</div>
+                <DeviceApiKeyPanel Device="CurrentDevice" OnChanged="RefreshDevicesAsync" />
             </div>
             <div class="actions">
                 @if (!ConfirmCurrentRemoval)
@@ -114,6 +115,7 @@ else
                             <div><a class="link" href="@device.McpUrl" target="_blank" rel="noopener noreferrer">@device.McpUrl</a></div>
                             <div class="muted">@FormatLastSeen(device.LastSeenAt)</div>
                             <div class="muted">@DeviceTimestampFormatter.FormatLastUsed(device.LastUsedAt)</div>
+                            <DeviceApiKeyPanel Device="device" OnChanged="RefreshDevicesAsync" />
                             <div class="actions">
                                 @if (ConfirmRevokeId == device.Id)
                                 {
@@ -162,6 +164,9 @@ else
         if (_disposed || ct.IsCancellationRequested) return;
         _pollTask = PollAsync(ct);
     }
+
+    private Task RefreshDevicesAsync()
+        => _disposed || _disposeCts.IsCancellationRequested ? Task.CompletedTask : RefreshAsync(_disposeCts.Token);
 
     private async Task RefreshAsync(CancellationToken ct)
     {
