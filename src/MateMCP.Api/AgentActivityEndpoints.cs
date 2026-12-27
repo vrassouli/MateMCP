@@ -39,6 +39,14 @@ public static partial class AgentActivityEndpoints
                 return Results.NotFound();
 
             var status = NormalizeStatus(report.Status);
+            var activityAt = DateTimeOffset.UtcNow;
+            if (type == "request" &&
+                status == "success" &&
+                (agent.LastUsedAt is null || activityAt > agent.LastUsedAt.Value))
+            {
+                agent.LastUsedAt = activityAt;
+            }
+
             var level = NormalizeLevel(report.Level, status);
             var stored = new StoredAgentActivity(
                 Version: 1,
@@ -56,7 +64,7 @@ public static partial class AgentActivityEndpoints
                 AgentDeviceId = agent.Id,
                 EventType = RuntimePrefix + type,
                 Detail = JsonSerializer.Serialize(stored),
-                CreatedAt = DateTimeOffset.UtcNow
+                CreatedAt = activityAt
             });
 
             await db.SaveChangesAsync(context.RequestAborted);

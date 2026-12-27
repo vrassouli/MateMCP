@@ -1,3 +1,5 @@
+using System.Data;
+using MateMCP.Api;
 using Microsoft.EntityFrameworkCore;
 
 namespace MateMCP.Api.Data;
@@ -72,5 +74,124 @@ public static class DatabaseSchemaUpgrade
         }
 
         throw new InvalidOperationException("Unsupported database provider for schema upgrade.");
+    }
+
+    public static async Task EnsureAgentLastUsedAsync(
+        ControlPlaneDbContext db,
+        string provider,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.Equals(provider, "sqlite", StringComparison.OrdinalIgnoreCase))
+        {
+            var connection = db.Database.GetDbConnection();
+            var shouldClose = connection.State != ConnectionState.Open;
+            if (shouldClose)
+                await db.Database.OpenConnectionAsync(cancellationToken);
+
+            try
+            {
+                var columnExists = false;
+                await using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = "PRAGMA table_info('Agents');";
+                    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                    while (await reader.ReadAsync(cancellationToken))
+                    {
+                        if (string.Equals(reader.GetString(1), "LastUsedAt", StringComparison.OrdinalIgnoreCase))
+                        {
+                            columnExists = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!columnExists)
+                {
+                    await db.Database.ExecuteSqlRawAsync(
+                        "ALTER TABLE \"Agents\" ADD COLUMN \"LastUsedAt\" TEXT NULL;",
+                        cancellationToken);
+                    await BackfillAgentLastUsedAsync(db, cancellationToken);
+                }
+            }
+            finally
+            {
+                if (shouldClose)
+                    await db.Database.CloseConnectionAsync();
+            }
+
+            return;
+        }
+
+        if (string.Equals(provider, "sqlserver", StringComparison.OrdinalIgnoreCase))
+        {
+            var connection = db.Database.GetDbConnection();
+            var shouldClose = connection.State != ConnectionState.Open;
+            if (shouldClose)
+                await db.Database.OpenConnectionAsync(cancellationToken);
+
+            try
+            {
+                bool columnExists;
+                await using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = "SELECT CASE WHEN COL_LENGTH(N'dbo.Agents', N'LastUsedAt') IS NULL THEN 0 ELSE 1 END;";
+                    var result = await command.ExecuteScalarAsync(cancellationToken);
+                    columnExists = Convert.ToInt32(result) != 0;
+                }
+
+                if (!columnExists)
+                {
+                    await db.Database.ExecuteSqlRawAsync(
+                        "ALTER TABLE [dbo].[Agents] ADD [LastUsedAt] datetimeoffset NULL;",
+                        cancellationToken);
+                    await BackfillAgentLastUsedAsync(db, cancellationToken);
+                }
+            }
+            finally
+            {
+                if (shouldClose)
+                    await db.Database.CloseConnectionAsync();
+            }
+
+            return;
+        }
+
+        throw new InvalidOperationException("Unsupported database provider for schema upgrade.");
+    }
+
+    private static async Task BackfillAgentLastUsedAsync(
+        ControlPlaneDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var agents = await db.Agents.ToListAsync(cancellationToken);
+        if (agents.Count == 0)
+            return;
+
+        var agentsById = agents.ToDictionary(x => x.Id);
+        var pendingAgentIds = agentsById.Keys.ToHashSet();
+
+        // Retention caps this stream at 500 runtime events per device; audit Id keeps ordering SQLite-safe.
+        await foreach (var request in db.AuditEvents
+            .Where(x => x.EventType == "runtime.request" && x.AgentDeviceId != null)
+            .OrderByDescending(x => x.Id)
+            .AsNoTracking()
+            .AsAsyncEnumerable()
+            .WithCancellation(cancellationToken))
+        {
+            var agentId = request.AgentDeviceId!.Value;
+            if (!pendingAgentIds.Contains(agentId))
+                continue;
+
+            var entry = AgentActivityEndpoints.ToEntry(request);
+            if (entry?.Status != "success")
+                continue;
+
+            agentsById[agentId].LastUsedAt = entry.CreatedAt;
+            pendingAgentIds.Remove(agentId);
+            if (pendingAgentIds.Count == 0)
+                break;
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
     }
 }

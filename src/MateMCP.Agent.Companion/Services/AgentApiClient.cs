@@ -246,7 +246,7 @@ public sealed record CompanionProjectInfo(string Id, string Name, string Root, b
 
 public sealed record DeviceManagementStatus(bool Enrolled, bool EnrollmentSuppressed, string? CurrentDeviceId,
     IReadOnlyList<ManagedDevice> Devices, string? UpstreamError = null);
-public sealed record ManagedDevice(string Id, string Name, string Platform, string Status, DateTimeOffset CreatedAt, DateTimeOffset? LastSeenAt, string McpUrl, bool IsCurrent);
+public sealed record ManagedDevice(string Id, string Name, string Platform, string Status, DateTimeOffset CreatedAt, DateTimeOffset? LastSeenAt, DateTimeOffset? LastUsedAt, string McpUrl, bool IsCurrent);
 
 public sealed record DesktopBackgroundUpdateStatus(bool AutoUpdateEnabled, string State, string Message,
     DateTimeOffset? LastChangedAt, long InstalledAssetId, string? LastFailure);

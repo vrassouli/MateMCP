@@ -146,5 +146,6 @@ public sealed record ManagedDevice(
     string Status,
     DateTimeOffset CreatedAt,
     DateTimeOffset? LastSeenAt,
+    DateTimeOffset? LastUsedAt,
     string McpUrl,
     bool IsCurrent);

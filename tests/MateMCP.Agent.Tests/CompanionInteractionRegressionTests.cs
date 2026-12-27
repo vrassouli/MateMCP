@@ -1,3 +1,5 @@
+using MateMCP.Agent.Companion.Services;
+
 namespace MateMCP.Agent.Tests;
 
 public sealed class CompanionInteractionRegressionTests
@@ -201,6 +203,32 @@ public sealed class CompanionInteractionRegressionTests
         Assert.Contains("if (!follow) return", index, StringComparison.Ordinal);
         Assert.Contains("terminal.scrollTop = terminal.scrollHeight", index, StringComparison.Ordinal);
         Assert.Contains("new MutationObserver", index, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Companion_devices_show_per_device_last_used_and_refresh_it_with_the_existing_device_poll()
+    {
+        var root = FindRepositoryRoot();
+        var panel = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "DevicesPanel.razor"));
+        var companionClient = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Services", "AgentApiClient.cs"));
+        var agentService = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent", "Relay", "DeviceManagementService.cs"));
+
+        Assert.Contains("@DeviceTimestampFormatter.FormatLastUsed(CurrentDevice.LastUsedAt)", panel, StringComparison.Ordinal);
+        Assert.Contains("@DeviceTimestampFormatter.FormatLastUsed(device.LastUsedAt)", panel, StringComparison.Ordinal);
+        Assert.Contains("DateTimeOffset? LastUsedAt", companionClient, StringComparison.Ordinal);
+        Assert.Contains("DateTimeOffset? LastUsedAt", agentService, StringComparison.Ordinal);
+        Assert.Contains("TimeSpan.FromSeconds(5)", panel, StringComparison.Ordinal);
+        Assert.Contains("await RefreshAsync(ct);", panel, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Companion_last_used_formatter_handles_never_used_and_known_local_timestamps()
+    {
+        Assert.Equal("Never used", DeviceTimestampFormatter.FormatLastUsed(null));
+        Assert.Equal("Never used", DeviceTimestampFormatter.FormatLastUsed(DateTimeOffset.MinValue));
+
+        var timestamp = new DateTimeOffset(2026, 12, 27, 9, 15, 0, TimeSpan.FromHours(3.5));
+        Assert.Equal($"Last used {timestamp.LocalDateTime:g}", DeviceTimestampFormatter.FormatLastUsed(timestamp));
     }
 
     [Fact]

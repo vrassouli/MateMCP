@@ -13,6 +13,14 @@ Use this skill when changing Agent online/activity visibility, Relay runtime tel
 - Keep runtime telemetry logically separate from security/audit history by prefix. Do not prune enrollment, revoke, approval, credential, or admin audit records just to enforce the runtime history limit.
 - Retain the newest 500 runtime events per Agent. Use the monotonic audit `Id` for bounded newest-first queries so the SQLite regression path does not depend on `DateTimeOffset` ordering translation.
 
+## Last Used semantics
+
+- AgentDevice.LastUsedAt is the durable per-device summary of the latest successful runtime.request activity.
+- Update it only when a runtime.request is normalized to success; connected, disconnected, and heartbeat-driven LastSeenAt updates must never change it.
+- Store the summary in UTC and keep it independent of the 500-event runtime retention window so old successful use does not disappear when telemetry events are pruned.
+- When adding the column to an existing database, backfill from the newest retained runtime.request events ordered by monotonic audit Id, selecting the latest successful event. Keep the SQLite and SQL Server schema upgrade paths additive and idempotent.
+- Companion consumes the timestamp in its existing batched device response and existing refresh cycle; do not add per-device polling.
+
 ## Privacy boundary
 
 - Relay telemetry may record the JSON-RPC method and, for `tools/call`, the tool name.

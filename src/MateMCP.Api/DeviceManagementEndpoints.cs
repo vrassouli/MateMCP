@@ -50,6 +50,7 @@ public static class DeviceManagementEndpoints
                 status = x.LastSeenAt > onlineAfter ? "online" : "offline",
                 x.CreatedAt,
                 x.LastSeenAt,
+                x.LastUsedAt,
                 mcpUrl = $"{relayUrl}/mcp/{x.PublicId}",
                 isCurrent = string.Equals(x.PublicId, actor.PublicId, StringComparison.Ordinal)
             }));
