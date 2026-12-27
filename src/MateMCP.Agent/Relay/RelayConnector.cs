@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using MateMCP.Agent.Projects;
+using MateMCP.Agent.Configuration;
 using MateMCP.Agent.Security;
 
 namespace MateMCP.Agent.Relay;
@@ -14,7 +15,8 @@ public sealed class RelayConnector(
     AgentRequestContextAuthenticator requestContextAuthenticator,
     ProjectRegistry projects,
     ILogger<RelayConnector> logger,
-    ILoggerFactory loggerFactory) : BackgroundService
+    ILoggerFactory loggerFactory,
+    AgentRuntimeLimitsProvider runtimeLimits) : BackgroundService
 {
     internal const string ActivityProjectHeader = "X-MateMCP-Activity-Project";
     private readonly HttpClient _http = new();
@@ -136,7 +138,7 @@ public sealed class RelayConnector(
         using var connectionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Exception? transportFailure = null;
         var failureGate = new object();
-        var maxConcurrency = Math.Clamp(current.Relay.MaxConcurrentRequests, 1, 64);
+        var maxConcurrency = runtimeLimits.Current.Agent.MaxConcurrentRequests;
 
         await using var scheduler = new RelayRequestScheduler(
             maxConcurrency,
@@ -169,7 +171,8 @@ public sealed class RelayConnector(
                 }
                 try { socket.Abort(); } catch { }
                 connectionCts.Cancel();
-            });
+            },
+            runtimeLimits);
 
         var buffer = new byte[Math.Max(64 * 1024, current.Relay.MaxMessageBytes)];
         WebSocketCloseStatus? closeStatus = null;

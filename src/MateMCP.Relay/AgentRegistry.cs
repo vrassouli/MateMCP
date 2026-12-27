@@ -19,6 +19,7 @@ public sealed class AgentRegistry
     private readonly RelayInstanceIdentity _instanceIdentity;
     private readonly TimeSpan _reconnectGrace;
     private readonly int _maxPendingRequestsPerAgent;
+    private RelayRuntimeLimitsSnapshot _runtimeLimits;
     private readonly ConcurrentDictionary<string, AgentSession> _agents = new(StringComparer.OrdinalIgnoreCase);
 
     public AgentRegistry(ILogger<AgentRegistry> logger, RelayInstanceIdentity instanceIdentity, IOptions<RelayOptions> options)
@@ -27,8 +28,39 @@ public sealed class AgentRegistry
         _instanceIdentity = instanceIdentity;
         _reconnectGrace = TimeSpan.FromSeconds(Math.Clamp(options.Value.AgentReconnectGraceSeconds, 0, 300));
         _maxPendingRequestsPerAgent = Math.Clamp(options.Value.MaxPendingRequestsPerAgent, 1, 4096);
+        var fallbackAgent = new RelayRuntimeLimitValues(16, _maxPendingRequestsPerAgent, 300, 8);
+        var fallbackClient = new RelayRuntimeLimitValues(8, 32, 120, 4);
+        _runtimeLimits = new RelayRuntimeLimitsSnapshot(-1,
+            new RelayAgentRuntimeLimits(fallbackAgent, fallbackClient, new Dictionary<string, RelayRuntimeLimitValues>(StringComparer.Ordinal)),
+            new Dictionary<string, RelayAgentRuntimeLimits>(StringComparer.OrdinalIgnoreCase));
     }
 
+    public bool ApplyRuntimeLimits(RelayRuntimeLimitsSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var current = Volatile.Read(ref _runtimeLimits);
+        if (snapshot.Version <= current.Version) return false;
+        Interlocked.Exchange(ref _runtimeLimits, snapshot);
+        foreach (var session in _agents.Values)
+        {
+            lock (session.Gate)
+            {
+                if (session.Connection is null) continue;
+                var effective = ResolveRuntimeLimits(session.DeviceId);
+                session.Connection.UpdateLimits(
+                    effective.Agent.MaxPendingRequests,
+                    effective.ClientDefaults.MaxPendingRequests,
+                    effective.Clients.ToDictionary(x => x.Key, x => x.Value.MaxPendingRequests, StringComparer.Ordinal));
+            }
+        }
+        return true;
+    }
+
+    private RelayAgentRuntimeLimits ResolveRuntimeLimits(string deviceId)
+    {
+        var current = Volatile.Read(ref _runtimeLimits);
+        return current.Agents.TryGetValue(deviceId, out var agent) ? agent : current.Defaults;
+    }
     public int Count => _agents.Count;
 
     public int TotalPendingRequestCount
@@ -90,13 +122,16 @@ public sealed class AgentRegistry
 
     public bool TryRegister(string deviceId, WebSocket socket, string? requestedConnectionId, CancellationToken connectionLifetime, out AgentConnection connection)
     {
+        var runtimeLimits = ResolveRuntimeLimits(deviceId);
         connection = new AgentConnection(
             deviceId,
             socket,
             NormalizeConnectionId(requestedConnectionId),
             connectionLifetime,
-            _maxPendingRequestsPerAgent,
-            _logger);
+            runtimeLimits.Agent.MaxPendingRequests,
+            _logger,
+            runtimeLimits.ClientDefaults.MaxPendingRequests,
+            runtimeLimits.Clients.ToDictionary(x => x.Key, x => x.Value.MaxPendingRequests, StringComparer.Ordinal));
 
         while (true)
         {
@@ -336,7 +371,10 @@ public sealed class AgentConnection : IDisposable
     private readonly ConcurrentDictionary<string, TaskCompletionSource<RelayResponse>> _pending = new();
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly CancellationTokenSource _transportLifetime;
-    private readonly int _maxPendingRequests;
+    private int _maxPendingRequests;
+    private int _defaultMaxPendingRequestsPerClient;
+    private readonly ConcurrentDictionary<string, int> _clientPendingLimits = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ClientAdmissionCounter> _clientAdmissions = new(StringComparer.Ordinal);
     private readonly ILogger? _logger;
     private int _admittedRequests;
     private int _draining;
@@ -348,7 +386,9 @@ public sealed class AgentConnection : IDisposable
         string connectionId,
         CancellationToken connectionLifetime = default,
         int maxPendingRequests = 32,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        int? maxPendingRequestsPerClient = null,
+        IReadOnlyDictionary<string, int>? clientPendingLimits = null)
     {
         DeviceId = deviceId;
         Socket = socket;
@@ -356,7 +396,9 @@ public sealed class AgentConnection : IDisposable
         ConnectedAt = DateTimeOffset.UtcNow;
         _transportLifetime = CancellationTokenSource.CreateLinkedTokenSource(connectionLifetime);
         _maxPendingRequests = Math.Clamp(maxPendingRequests, 1, 4096);
-        _logger = logger;
+_defaultMaxPendingRequestsPerClient = Math.Clamp(maxPendingRequestsPerClient ?? maxPendingRequests, 1, 4096);
+if (clientPendingLimits is not null) foreach (var pair in clientPendingLimits) _clientPendingLimits[pair.Key] = Math.Clamp(pair.Value, 1, 4096);
+_logger = logger;
     }
 
     public string DeviceId { get; }
@@ -364,30 +406,56 @@ public sealed class AgentConnection : IDisposable
     public string ConnectionId { get; }
     public DateTimeOffset ConnectedAt { get; }
     public int PendingRequestCount => Volatile.Read(ref _admittedRequests);
-    public int PendingRequestCapacity => _maxPendingRequests;
+    public int PendingRequestCapacity => Volatile.Read(ref _maxPendingRequests);
     public bool IsDraining => Volatile.Read(ref _draining) != 0;
 
+    public void UpdateLimits(int maxPendingRequests, int defaultMaxPendingRequestsPerClient, IReadOnlyDictionary<string, int> clientPendingLimits)
+    {
+        Volatile.Write(ref _maxPendingRequests, Math.Clamp(maxPendingRequests, 1, 4096));
+        Volatile.Write(ref _defaultMaxPendingRequestsPerClient, Math.Clamp(defaultMaxPendingRequestsPerClient, 1, 4096));
+        _clientPendingLimits.Clear();
+        foreach (var pair in clientPendingLimits)
+            _clientPendingLimits[pair.Key] = Math.Clamp(pair.Value, 1, 4096);
+    }
     public bool BeginDrain() => Interlocked.Exchange(ref _draining, 1) == 0;
 
     public async Task<RelayResponse> SendAsync(RelayRequest request, TimeSpan timeout, CancellationToken requestCancellation)
     {
         if (IsDraining) return DrainingResponse(request);
 
+        var clientKey = string.IsNullOrWhiteSpace(request.ClientKey) ? "unknown" : request.ClientKey;
+        var clientCounter = _clientAdmissions.GetOrAdd(clientKey, static _ => new ClientAdmissionCounter());
+        var clientAdmitted = Interlocked.Increment(ref clientCounter.Count);
         var admitted = Interlocked.Increment(ref _admittedRequests);
         if (IsDraining)
         {
+            Interlocked.Decrement(ref clientCounter.Count);
             Interlocked.Decrement(ref _admittedRequests);
             return DrainingResponse(request);
         }
-        if (admitted > _maxPendingRequests)
-        {
-            Interlocked.Decrement(ref _admittedRequests);
-            return BusyResponse(request);
-        }
 
+        var agentCapacity = Volatile.Read(ref _maxPendingRequests);
+        var clientCapacity = _clientPendingLimits.TryGetValue(clientKey, out var configuredClientCapacity)
+            ? configuredClientCapacity
+            : Volatile.Read(ref _defaultMaxPendingRequestsPerClient);
+        if (admitted > agentCapacity)
+        {
+            Interlocked.Decrement(ref clientCounter.Count);
+            Interlocked.Decrement(ref _admittedRequests);
+            return BusyResponse(request, "agent_busy", PendingRequestCount, agentCapacity,
+                Math.Max(0, Volatile.Read(ref clientCounter.Count)), clientCapacity);
+        }
+        if (clientAdmitted > clientCapacity)
+        {
+            Interlocked.Decrement(ref clientCounter.Count);
+            Interlocked.Decrement(ref _admittedRequests);
+            return BusyResponse(request, "client_busy", PendingRequestCount, agentCapacity,
+                Math.Max(0, Volatile.Read(ref clientCounter.Count)), clientCapacity);
+        }
         var completion = new TaskCompletionSource<RelayResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!_pending.TryAdd(request.Id, completion))
         {
+            Interlocked.Decrement(ref clientCounter.Count);
             Interlocked.Decrement(ref _admittedRequests);
             throw new InvalidOperationException("Duplicate relay request id.");
         }
@@ -422,24 +490,26 @@ public sealed class AgentConnection : IDisposable
         finally
         {
             _pending.TryRemove(request.Id, out _);
+            Interlocked.Decrement(ref clientCounter.Count);
             Interlocked.Decrement(ref _admittedRequests);
         }
     }
 
-    private RelayResponse BusyResponse(RelayRequest request)
+    private RelayResponse BusyResponse(
+        RelayRequest request,
+        string reason,
+        int pending,
+        int capacity,
+        int clientPending,
+        int clientCapacity)
     {
-        var pending = Math.Min(PendingRequestCount, _maxPendingRequests);
         _logger?.LogWarning(
-            "Relay Agent backpressure rejected request: device={DeviceId}; connection={ConnectionId}; session={SessionId}; operation={OperationId}; relayRequestId={RelayRequestId}; pending={PendingRequests}; capacity={PendingCapacity}",
-            DeviceId,
-            ConnectionId,
-            request.SessionId,
-            request.OperationId ?? request.Id,
-            request.Id,
-            pending,
-            _maxPendingRequests);
+            "Relay Agent backpressure rejected request: device={DeviceId}; connection={ConnectionId}; session={SessionId}; operation={OperationId}; relayRequestId={RelayRequestId}; scope={Scope}; pending={PendingRequests}; capacity={PendingCapacity}; clientPending={ClientPending}; clientCapacity={ClientCapacity}",
+            DeviceId, ConnectionId, request.SessionId, request.OperationId ?? request.Id, request.Id,
+            reason, pending, capacity, clientPending, clientCapacity);
 
-        var body = FormattableString.Invariant($"{{\"error\":\"agent_busy\",\"pending\":{pending},\"capacity\":{_maxPendingRequests},\"retryAfterSeconds\":1}}");
+        var body = FormattableString.Invariant(
+            $"{{\"error\":\"{reason}\",\"pending\":{pending},\"capacity\":{capacity},\"clientPending\":{clientPending},\"clientCapacity\":{clientCapacity},\"retryAfterSeconds\":1}}");
         return new RelayResponse(
             request.Id,
             StatusCodes.Status429TooManyRequests,
@@ -447,15 +517,16 @@ public sealed class AgentConnection : IDisposable
             {
                 ["Content-Type"] = ["application/json"],
                 ["Retry-After"] = ["1"],
-                ["X-MateMCP-Backpressure"] = ["agent_busy"],
+                ["X-MateMCP-Backpressure"] = [reason],
                 ["X-MateMCP-Agent-Pending"] = [pending.ToString(System.Globalization.CultureInfo.InvariantCulture)],
-                ["X-MateMCP-Agent-Capacity"] = [_maxPendingRequests.ToString(System.Globalization.CultureInfo.InvariantCulture)],
+                ["X-MateMCP-Agent-Capacity"] = [capacity.ToString(System.Globalization.CultureInfo.InvariantCulture)],
+                ["X-MateMCP-Client-Pending"] = [clientPending.ToString(System.Globalization.CultureInfo.InvariantCulture)],
+                ["X-MateMCP-Client-Capacity"] = [clientCapacity.ToString(System.Globalization.CultureInfo.InvariantCulture)],
                 ["Mcp-Session-Id"] = [request.SessionId]
             },
             Convert.ToBase64String(Encoding.UTF8.GetBytes(body)),
-            "agent_busy");
+            reason);
     }
-
     private RelayResponse DrainingResponse(RelayRequest request)
     {
         var pending = PendingRequestCount;
@@ -494,6 +565,8 @@ public sealed class AgentConnection : IDisposable
         foreach (var completion in _pending.Values)
             completion.TrySetException(failure);
     }
+
+    private sealed class ClientAdmissionCounter { public int Count; }
 
     public void Dispose()
     {

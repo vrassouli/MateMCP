@@ -53,6 +53,9 @@ builder.Services.AddSingleton(new LocalAccessCredential(localAccessToken));
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton<AgentRequestContextAuthenticator>();
 builder.Services.AddSingleton<AgentRequestContextAccessor>();
+builder.Services.AddSingleton<AgentRuntimeLimitsProvider>();
+builder.Services.AddSingleton<AgentRequestRateLimiter>();
+builder.Services.AddSingleton<AgentRequestConcurrencyLimiter>();
 builder.Services.AddSingleton(new EnrollmentStateStore(userConfigPath));
 builder.Services.AddSingleton(new CodeModeSettingsStore(userConfigPath));
 builder.Services.AddSingleton<DeviceManagementService>();
@@ -105,8 +108,9 @@ builder.Services.AddSingleton<WebPageReader>();
 builder.Services.AddHostedService<AgentPowerInhibitionService>(sp => sp.GetRequiredService<AgentPowerInhibitionService>());
 builder.Services.AddHostedService<BackgroundDesktopUpdateService>(sp => sp.GetRequiredService<BackgroundDesktopUpdateService>());
 builder.Services.AddHostedService<EnrollmentService>();
+builder.Services.AddHostedService<AgentRuntimeLimitsSyncService>();
 builder.Services.AddHostedService<RelayConnector>();
-builder.Services.AddRateLimiter(o => o.AddFixedWindowLimiter("mcp", limiter => { limiter.PermitLimit = 120; limiter.Window = TimeSpan.FromMinutes(1); limiter.QueueLimit = 0; }));
+
 builder.Services.AddMcpServer().WithHttpTransport(o =>
 {
     o.SessionMode = HttpServerSessionMode.Stateless;
@@ -133,7 +137,9 @@ catch (Exception ex)
 {
     app.Logger.LogError(ex, "Could not migrate legacy project-scoped Skills & Memory. Existing data was left in place for a later retry.");
 }
-app.UseRateLimiter(); app.UseMiddleware<BearerTokenMiddleware>();
+app.UseMiddleware<BearerTokenMiddleware>();
+app.UseMiddleware<AgentRequestRateLimitMiddleware>();
+app.UseMiddleware<AgentRequestConcurrencyMiddleware>();
 app.Use(async (context, next) =>
 {
     if (!context.Request.Path.StartsWithSegments("/mcp"))
@@ -561,7 +567,7 @@ app.MapDelete("/secrets/{name}", async (string name, HttpContext context, UserSe
     catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or PlatformNotSupportedException) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status400BadRequest); }
 });
 
-app.MapMcp("/mcp").RequireRateLimiting("mcp");
+app.MapMcp("/mcp");
 try
 {
     app.Run();

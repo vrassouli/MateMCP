@@ -10,6 +10,8 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
     public DbSet<EnrollmentSession> Enrollments => Set<EnrollmentSession>();
     public DbSet<ApprovalRequest> Approvals => Set<ApprovalRequest>();
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
+    public DbSet<AgentRuntimeLimitPolicy> AgentRuntimeLimitPolicies => Set<AgentRuntimeLimitPolicy>();
+    public DbSet<AgentRuntimeClient> AgentRuntimeClients => Set<AgentRuntimeClient>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -34,6 +36,14 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
         builder.Entity<EnrollmentSession>().HasIndex(x => x.UserCode).IsUnique();
         builder.Entity<EnrollmentSession>().HasIndex(x => x.DeviceCodeHash).IsUnique();
         builder.Entity<ApprovalRequest>().HasIndex(x => new { x.AgentDeviceId, x.Status });
+        builder.Entity<AgentRuntimeLimitPolicy>().Property(x => x.ScopeKey).HasMaxLength(180);
+        builder.Entity<AgentRuntimeLimitPolicy>().Property(x => x.Scope).HasMaxLength(16);
+        builder.Entity<AgentRuntimeLimitPolicy>().Property(x => x.ClientKey).HasMaxLength(48);
+        builder.Entity<AgentRuntimeLimitPolicy>().HasIndex(x => x.ScopeKey).IsUnique();
+        builder.Entity<AgentRuntimeLimitPolicy>().HasIndex(x => x.AgentDeviceId);
+        builder.Entity<AgentRuntimeClient>().Property(x => x.ClientKey).HasMaxLength(48);
+        builder.Entity<AgentRuntimeClient>().Property(x => x.ClientName).HasMaxLength(80);
+        builder.Entity<AgentRuntimeClient>().HasIndex(x => new { x.AgentDeviceId, x.ClientKey }).IsUnique();
     }
 }
 
@@ -111,4 +121,32 @@ public sealed class AuditEvent
     public required string EventType { get; set; }
     public required string Detail { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class AgentRuntimeLimitPolicy
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public required string ScopeKey { get; set; }
+    public required string Scope { get; set; }
+    public Guid? AgentDeviceId { get; set; }
+    public string? ClientKey { get; set; }
+    public int? MaxConcurrentRequests { get; set; }
+    public int? MaxPendingRequests { get; set; }
+    public int? RequestsPerMinute { get; set; }
+    public int? MaxShellSessions { get; set; }
+    public int? MaxConcurrentRequestsPerClient { get; set; }
+    public int? MaxPendingRequestsPerClient { get; set; }
+    public int? RequestsPerMinutePerClient { get; set; }
+    public int? MaxShellSessionsPerClient { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public Guid? UpdatedByUserId { get; set; }
+}
+public sealed class AgentRuntimeClient
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid AgentDeviceId { get; set; }
+    public required string ClientKey { get; set; }
+    public required string ClientName { get; set; }
+    public DateTimeOffset FirstSeenAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset LastSeenAt { get; set; } = DateTimeOffset.UtcNow;
 }

@@ -13,6 +13,8 @@ Use this skill when changing Agent online/activity visibility, Relay runtime tel
 - Keep runtime telemetry logically separate from security/audit history by prefix. Do not prune enrollment, revoke, approval, credential, or admin audit records just to enforce the runtime history limit.
 - Retain the newest 500 runtime events per Agent. Use the monotonic audit `Id` for bounded newest-first queries so the SQLite regression path does not depend on `DateTimeOffset` ordering translation.
 
+- Keep durable OAuth client display identity in AgentRuntimeClients separately from the 500-event runtime stream. Store only the bounded stable ClientKey, ClientName, and first/last-seen timestamps; never store OAuth tokens or raw grant identifiers.
+
 ## Privacy boundary
 
 - Relay telemetry may record the JSON-RPC method and, for `tools/call`, the tool name.

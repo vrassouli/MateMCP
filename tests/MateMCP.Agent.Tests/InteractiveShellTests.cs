@@ -62,6 +62,49 @@ public sealed class InteractiveShellTests
     }
 
     [Fact]
+    public async Task Shell_session_limits_are_isolated_per_client_and_updated_live()
+    {
+        var limits = new AgentRuntimeLimitsProvider();
+        limits.Apply(new AgentRuntimeLimitsSnapshot(
+            1,
+            new RuntimeLimitValues(8, 32, 300, 3),
+            new RuntimeLimitValues(4, 16, 120, 1),
+            new Dictionary<string, RuntimeLimitValues>(StringComparer.Ordinal)));
+        var options = new MateOptions
+        {
+            InteractiveShell = new InteractiveShellOptions
+            {
+                MaxSessions = 10,
+                IdleTimeoutSeconds = 30,
+                MaxLifetimeSeconds = 30,
+                MaxOutputChars = 100_000,
+                MaxInputChars = 16_384
+            }
+        };
+        await using var manager = new InteractiveShellSessionManager(Options.Create(options), limits);
+        var chatGpt = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "session-a", "request-a", "operation-a", true);
+        var gemini = new AgentRequestContext("mcp_gemini", "Gemini", "session-b", "request-b", "operation-b", true);
+
+        var chatSession = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None, chatGpt);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None, chatGpt));
+
+        var geminiSession = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None, gemini);
+        Assert.Equal(2, manager.ActiveSessionCount);
+
+        limits.Apply(new AgentRuntimeLimitsSnapshot(
+            2,
+            new RuntimeLimitValues(8, 32, 300, 3),
+            new RuntimeLimitValues(4, 16, 120, 2),
+            new Dictionary<string, RuntimeLimitValues>(StringComparer.Ordinal)));
+        var secondChatSession = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None, chatGpt);
+        Assert.Equal(3, manager.ActiveSessionCount);
+
+        Assert.True(manager.Close(chatSession.SessionId, chatGpt));
+        Assert.True(manager.Close(secondChatSession.SessionId, chatGpt));
+        Assert.True(manager.Close(geminiSession.SessionId, gemini));
+    }
+    [Fact]
     public async Task Idle_session_is_cleaned_up()
     {
         await using var manager = CreateManager(idleSeconds: 1, lifetimeSeconds: 30);

@@ -30,7 +30,16 @@ Use this skill when changing how multiple independent MCP clients share one Mate
 - Project telemetry is allowed only when the Agent resolves a project reference and returns its canonical configured project name through dedicated internal response metadata.
 - Never persist MCP arguments, command text, request/response bodies, file contents, credentials, tokens, environment values, approval secrets, or raw exception payloads.
 
+## Runtime limits
+
+- Persist policy in the API AgentRuntimeLimitPolicies table with three scopes: system, agent, and client. Effective precedence is client override → Agent override → system default.
+- The /admin/limits portal is admin-only and antiforgery-protected. Every successful change must save an admin.runtime_limits.updated audit event in the same database save.
+- Store the validated OAuth grant identity in AgentRuntimeClients as a stable bounded ClientKey plus display name and first/last-seen timestamps. Never store raw OAuth client/grant IDs or access/refresh tokens in this registry.
+- Agent polls its own snapshot using its enrolled device credential; Relay polls active-Agent snapshots using the configured internal API key. Both poll every 20 seconds and apply only newer versions.
+- Relay enforces pending-request capacity and upstream concurrency per Agent/OAuth grant. Agent applies a shared final concurrency gate to all MCP requests (relayed and direct/local), plus fixed-window request rates and shell-session limits per Agent/grant.
+- Reductions never cancel admitted requests or terminate existing shell sessions. Pending capacity reductions reject new admissions until the queue drains. Rate limits use current fixed-window counters.
+- Runtime policy defaults: Agent concurrency 16, pending requests 64, requests/minute 300, shell sessions 8; per-client defaults 8, 32, 120, and 4 respectively. Allowed ranges are validated in the API before persistence.
+
 ## Remaining product controls
 
-- Per-client configurable request/concurrency/rate quotas and an admin-managed limits UI are not implied by session ownership or the exclusive interactive lease. Implement them as a separate persisted policy with authenticated admin-only management and tests.
-- Isolated browser contexts per client are not provided by the current shared browser. The exclusive lease is the intentional safety boundary until separate browser profiles/contexts are implemented.
+- Browser automation and native Computer Use still share one browser/desktop context. The per-Agent exclusive lease serializes stateful control; separate browser contexts per OAuth client remain future work.

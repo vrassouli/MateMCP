@@ -15,6 +15,7 @@ builder.Services.AddSingleton<AgentRegistry>();
 builder.Services.AddSingleton<AgentActivityReporter>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentActivityReporter>());
 builder.Services.AddHostedService<AgentPresenceLeaseService>();
+builder.Services.AddHostedService<RelayRuntimeLimitsSyncService>();
 builder.Services.AddHttpClient("control-plane", client => client.BaseAddress = new Uri((builder.Configuration["Relay:ControlPlaneUrl"] ?? "https://api.matemcp.com").TrimEnd('/') + "/"));
 
 var options = builder.Configuration.GetSection(RelayOptions.SectionName).Get<RelayOptions>() ?? new RelayOptions();

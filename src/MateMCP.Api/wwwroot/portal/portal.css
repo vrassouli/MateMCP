@@ -1616,3 +1616,33 @@ img, svg { display: block; max-width: 100%; }
   .oauth-agent-actions { flex-direction: column-reverse; align-items: stretch; }
   .oauth-agent-actions .button { width: 100%; }
 }
+/* Runtime capacity and limits */
+.limits-section { margin-top: 18px; }
+.limits-form { display: grid; gap: 16px; }
+.limits-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.limits-field { display: grid; gap: 6px; min-width: 0; color: var(--text-soft); font-size: 12px; font-weight: 650; }
+.limits-field input, .limits-agent-picker select {
+  width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+  color: var(--text); font: inherit; font-size: 13px;
+}
+.limits-field small { color: var(--muted-2); font-size: 10px; font-weight: 500; }
+.limits-form-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.limits-form-footer > span { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.limits-agent-picker { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.limits-agent-picker label { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.limits-agent-picker select { max-width: 420px; }
+.limits-client-identity { display: grid; gap: 3px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.limits-client-identity strong { color: var(--text); font-size: 13px; }
+.limits-client-identity span { color: var(--muted-2); font-size: 10px; overflow-wrap: anywhere; }
+.limits-notes { margin-top: 18px; }
+.limits-notes h2 { margin: 0 0 10px; font-size: 15px; }
+.limits-notes ul { margin: 0; padding-left: 20px; color: var(--muted); font-size: 12px; line-height: 1.8; }
+@media (max-width: 980px) { .limits-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 620px) {
+  .limits-fields { grid-template-columns: 1fr; }
+  .limits-agent-picker { align-items: stretch; flex-direction: column; }
+  .limits-agent-picker select { max-width: none; }
+  .limits-form-footer { align-items: stretch; flex-direction: column; }
+  .limits-form-footer .button { width: 100%; }
+}

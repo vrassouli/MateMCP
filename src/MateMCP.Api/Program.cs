@@ -176,6 +176,8 @@ PortalDeviceEndpoints.Map(app, relayUrl);
 PortalConnectedAppEndpoints.Map(app);
 PortalApprovalEndpoints.Map(app);
 PortalAdminEndpoints.Map(app);
+PortalRuntimeLimitEndpoints.Map(app);
+AgentRuntimeLimitEndpoints.Map(app, internalKey);
 ExternalAuthEndpoints.Map(app);
 
 app.MapGet("/register", (HttpContext context) =>
@@ -574,6 +576,7 @@ static async Task EnsureDatabaseAsync(IServiceProvider services, IConfiguration 
     await DatabaseSchemaUpgrade.EnsureExternalLoginsAsync(
         db,
         c["MateMCP:DatabaseProvider"]?.ToLowerInvariant() ?? "sqlite");
+    await DatabaseSchemaUpgrade.EnsureRuntimeLimitPoliciesAsync(db, c["MateMCP:DatabaseProvider"]?.ToLowerInvariant() ?? "sqlite");
 
     var email = c["MateMCP:BootstrapAdminEmail"]?.Trim();
     var password = c["MateMCP:BootstrapAdminPassword"];
@@ -740,6 +743,7 @@ static string? GetCspFormActionSource(string? redirectUri)
     return uri.GetLeftPart(UriPartial.Authority);
 }
 static bool RequiresAntiforgery(PathString path) =>
+    path.StartsWithSegments("/admin/limits") ||
     path == "/login" ||
     path == "/register" ||
     path == "/logout" ||

@@ -19,7 +19,7 @@ public static partial class AgentActivityEndpoints
             AgentActivityReport report,
             ControlPlaneDbContext db) =>
         {
-            if (!SecretEquals(context.Request.Headers["X-MateMCP-Internal-Key"].ToString(), internalKey))
+            if (string.IsNullOrWhiteSpace(internalKey) || !SecretEquals(context.Request.Headers["X-MateMCP-Internal-Key"].ToString(), internalKey))
                 return Results.Unauthorized();
 
             var type = NormalizeType(report.Type);
@@ -53,6 +53,29 @@ public static partial class AgentActivityEndpoints
                 ClientName: SanitizeText(report.ClientName, 80),
                 SessionId: SanitizeIdentifier(report.SessionId, 96));
 
+            if (stored.ClientKey is { Length: > 0 } clientKey && stored.ClientName is { Length: > 0 } clientName)
+            {
+                var now = DateTimeOffset.UtcNow;
+                var knownClient = await db.AgentRuntimeClients.SingleOrDefaultAsync(
+                    x => x.AgentDeviceId == agent.Id && x.ClientKey == clientKey,
+                    context.RequestAborted);
+                if (knownClient is null)
+                {
+                    db.AgentRuntimeClients.Add(new AgentRuntimeClient
+                    {
+                        AgentDeviceId = agent.Id,
+                        ClientKey = clientKey,
+                        ClientName = clientName,
+                        FirstSeenAt = now,
+                        LastSeenAt = now
+                    });
+                }
+                else
+                {
+                    knownClient.ClientName = clientName;
+                    knownClient.LastSeenAt = now;
+                }
+            }
             db.AuditEvents.Add(new AuditEvent
             {
                 UserId = agent.OwnerId,
