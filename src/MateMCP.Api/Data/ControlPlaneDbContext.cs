@@ -44,6 +44,14 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             .OnDelete(DeleteBehavior.Cascade);
         builder.Entity<EnrollmentSession>().HasIndex(x => x.UserCode).IsUnique();
         builder.Entity<EnrollmentSession>().HasIndex(x => x.DeviceCodeHash).IsUnique();
+        builder.Entity<EnrollmentSession>().Property(x => x.NativeRequestHash).HasMaxLength(64);
+        builder.Entity<EnrollmentSession>().Property(x => x.NativeCodeChallenge).HasMaxLength(64);
+        builder.Entity<EnrollmentSession>().Property(x => x.NativeCallbackUri).HasMaxLength(256);
+        builder.Entity<EnrollmentSession>().Property(x => x.NativeStateHash).HasMaxLength(64);
+        builder.Entity<EnrollmentSession>().Property(x => x.RecoverAgentId).HasMaxLength(64);
+        builder.Entity<EnrollmentSession>().Property(x => x.NativeAuthorizationCodeHash).HasMaxLength(64);
+        builder.Entity<EnrollmentSession>().HasIndex(x => x.NativeRequestHash).IsUnique().HasFilter("[NativeRequestHash] IS NOT NULL");
+        builder.Entity<EnrollmentSession>().HasIndex(x => x.NativeAuthorizationCodeHash).IsUnique().HasFilter("[NativeAuthorizationCodeHash] IS NOT NULL");
         builder.Entity<ApprovalRequest>().HasIndex(x => new { x.AgentDeviceId, x.Status });
     }
 }
@@ -110,6 +118,13 @@ public sealed class EnrollmentSession
     public Guid? ApprovedByUserId { get; set; }
     public bool Consumed { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
+    public string? NativeRequestHash { get; set; }
+    public string? NativeCodeChallenge { get; set; }
+    public string? NativeCallbackUri { get; set; }
+    public string? NativeStateHash { get; set; }
+    public string? RecoverAgentId { get; set; }
+    public string? NativeAuthorizationCodeHash { get; set; }
+    public DateTimeOffset? NativeAuthorizationCodeExpiresAt { get; set; }
 }
 
 public sealed class ApprovalRequest

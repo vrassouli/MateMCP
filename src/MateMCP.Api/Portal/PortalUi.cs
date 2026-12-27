@@ -20,50 +20,56 @@ public static class PortalUi
         if (string.IsNullOrWhiteSpace(error))
             error = context.Request.Query["externalError"].ToString();
 
-        var title = registration ? "Ready to keep working?" : "Keep your AI working";
-        var eyebrow = registration ? "Bring your own AI" : "Pick up where you left off";
+        var title = registration ? "Create your MateMCP account" : "Sign in to MateMCP";
+        var eyebrow = registration ? "Create your account" : "Pick up where you left off";
         var subtitle = registration
-            ? "Create an account and connect the AI chat you already use to the computers you already own."
+            ? "Create an account using a verified identity provider. Your browser will return here after sign-in."
             : "Sign in and give your available AI chat a controlled path back to your enrolled devices.";
-        var submit = registration ? "Create account" : "Sign in";
-        var action = registration ? "/register" : "/login";
-        var alternateLabel = registration ? "Already have an account?" : "New to MateMCP?";
-        var alternateAction = registration ? "Sign in" : "Create an account";
-        var alternatePath = registration ? "/login" : "/register";
-        var passwordAutocomplete = registration ? "new-password" : "current-password";
-        var passwordHint = registration
-            ? "<p class=\"field-hint\" id=\"password-hint\">Use at least 10 characters.</p>"
-            : "";
-        var confirmationInvalid = string.IsNullOrWhiteSpace(passwordConfirmationError)
-            ? ""
-            : " aria-invalid=\"true\" data-server-error=\"true\"";
-        var confirmationHidden = string.IsNullOrWhiteSpace(passwordConfirmationError) ? " hidden" : "";
-        var confirmationMessage = H(passwordConfirmationError ?? "Passwords do not match.");
-        var confirmationMarkup = registration ? $"""
-                    <div class="form-field">
-                      <label for="confirm-password">Confirm password</label>
-                      <input id="confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="10" required aria-describedby="confirm-password-error"{confirmationInvalid}>
-                      <p class="field-error" id="confirm-password-error" role="alert" aria-live="polite"{confirmationHidden}>{confirmationMessage}</p>
-                    </div>
-                    """ : "";
-        var registrationValidationScript = registration
-            ? "<script src=\"/portal/registration-validation.js?v=1\" defer></script>"
-            : "";
-        var describedBy = registration ? " aria-describedby=\"password-hint\"" : "";
+        var action = "/login";
+        var passwordAutocomplete = "current-password";
         var errorMarkup = string.IsNullOrWhiteSpace(error)
-            ? ""
+            ? string.Empty
             : $"<div class=\"form-alert\" role=\"alert\"><span class=\"alert-icon\">!</span><span>{H(error)}</span></div>";
 
         var externalCatalog = context.RequestServices.GetService<ExternalAuthCatalog>();
-        var externalMode = "login";
         var alternateMarkup = registration
-            ? $"<div class=\"auth-alternate\"><span>{alternateLabel}</span><a href=\"{alternatePath}?returnUrl={Uri.EscapeDataString(returnUrl)}\">{alternateAction}</a></div>"
-            : externalCatalog is null || externalCatalog.Providers.Count == 0
-                ? string.Empty
-                : $"<div class=\"auth-alternate\"><span>New to MateMCP? Continue with {H(string.Join(" or ", externalCatalog.Providers.Select(provider => provider.DisplayName)))} above to create your account.</span></div>";
+            ? $"<div class=\"auth-alternate\"><span>Already have an account?</span><a href=\"/login?returnUrl={Uri.EscapeDataString(returnUrl)}\">Sign in</a></div>"
+            : $"<div class=\"auth-alternate\"><span>New to MateMCP?</span><a href=\"/register?returnUrl={Uri.EscapeDataString(returnUrl)}\">Create an account</a></div>";
+        var externalPrompt = string.Equals(context.Request.Query["prompt"].ToString(), "select_account", StringComparison.Ordinal)
+            ? "&amp;prompt=select_account"
+            : string.Empty;
+        var externalProvidersMarkup = externalCatalog is null
+            ? string.Empty
+            : string.Join(string.Empty, externalCatalog.Providers.Select(provider =>
+                "<a class=\"external-provider-button\" href=\"/auth/external/" + Uri.EscapeDataString(provider.Id) +
+                "?mode=login&amp;returnUrl=" + Uri.EscapeDataString(returnUrl) + externalPrompt + "\"><span class=\"provider-mark provider-" +
+                H(provider.Id) + "\" aria-hidden=\"true\">" + ProviderMark(provider.Id) + "</span><span>Continue with " +
+                H(provider.DisplayName) + "</span></a>"));
         var externalMarkup = externalCatalog is null || externalCatalog.Providers.Count == 0
-            ? ""
-            : $"<div class=\"external-auth\"><div class=\"external-provider-grid\">{string.Join("", externalCatalog.Providers.Select(provider => $"<a class=\"external-provider-button\" href=\"/auth/external/{Uri.EscapeDataString(provider.Id)}?mode={externalMode}&amp;returnUrl={Uri.EscapeDataString(returnUrl)}\"><span class=\"provider-mark provider-{H(provider.Id)}\" aria-hidden=\"true\">{ProviderMark(provider.Id)}</span><span>Continue with {H(provider.DisplayName)}</span></a>"))}</div><div class=\"auth-divider\"><span>or continue with email</span></div></div>";
+            ? registration
+                ? "<div class=\"form-alert\" role=\"alert\">Account creation requires a verified sign-in provider. No providers are currently enabled.</div>"
+                : string.Empty
+            : "<div class=\"external-auth\"><div class=\"external-provider-grid\">" + externalProvidersMarkup + "</div>" +
+              (registration ? string.Empty : "<div class=\"auth-divider\"><span>or continue with email</span></div>") + "</div>";
+        var registrationNotice = registration
+            ? "<p class=\"field-hint\">New accounts are created through verified identity providers. Email/password sign-up is not enabled.</p>"
+            : string.Empty;
+        var passwordFormMarkup = registration ? string.Empty : $"""
+                  <form class="auth-form" method="post" action="{action}">
+                    <input type="hidden" name="returnUrl" value="{H(returnUrl)}">
+                    <div class="form-field">
+                      <label for="email">Email address</label>
+                      <input id="email" name="email" type="email" value="{H(email)}" autocomplete="email" inputmode="email" required autofocus>
+                    </div>
+                    <div class="form-field">
+                      <label for="password">Password</label>
+                      <input id="password" name="password" type="password" autocomplete="{passwordAutocomplete}" required>
+                    </div>
+                    <button class="button button-primary button-block" type="submit">
+                      <span>Sign in</span><span aria-hidden="true">→</span>
+                    </button>
+                  </form>
+            """;
 
         var body = $"""
             <div class="auth-layout">
@@ -99,23 +105,8 @@ public static class PortalUi
                   </div>
                   {errorMarkup}
                   {externalMarkup}
-                  <form class="auth-form" method="post" action="{action}">
-                    <input type="hidden" name="returnUrl" value="{H(returnUrl)}">
-                    <div class="form-field">
-                      <label for="email">Email address</label>
-                      <input id="email" name="email" type="email" value="{H(email)}" autocomplete="email" inputmode="email" required autofocus>
-                    </div>
-                    <div class="form-field">
-                      <div class="label-row"><label for="password">Password</label>{(registration ? "" : "<span class=\"field-meta\">10+ characters</span>")}</div>
-                      <input id="password" name="password" type="password" autocomplete="{passwordAutocomplete}" minlength="{(registration ? "10" : "1")}" required{describedBy}>
-                      {passwordHint}
-                    </div>
-                    {confirmationMarkup}
-                    <button class="button button-primary button-block" type="submit">
-                      <span>{submit}</span><span aria-hidden="true">→</span>
-                    </button>
-                  </form>
-                  {registrationValidationScript}
+                  {registrationNotice}
+                  {passwordFormMarkup}
                   {alternateMarkup}
                 </section>
                 <p class="auth-footnote">By continuing, you are accessing the MateMCP control plane for your own enrolled devices.</p>

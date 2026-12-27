@@ -257,4 +257,91 @@ public static class DatabaseSchemaUpgrade
 
         throw new InvalidOperationException("Unsupported database provider for API-key schema upgrade.");
     }
+    public static async Task EnsureNativeEnrollmentAsync(
+        ControlPlaneDbContext db,
+        string provider,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.Equals(provider, "sqlite", StringComparison.OrdinalIgnoreCase))
+        {
+            var connection = db.Database.GetDbConnection();
+            var shouldClose = connection.State != ConnectionState.Open;
+            if (shouldClose)
+                await db.Database.OpenConnectionAsync(cancellationToken);
+
+            try
+            {
+                var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                await using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = "PRAGMA table_info('Enrollments');";
+                    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                    while (await reader.ReadAsync(cancellationToken))
+                        columns.Add(reader.GetString(1));
+                }
+
+                var missingColumns = new (string Name, string Sql)[]
+                {
+                    ("NativeRequestHash", """ALTER TABLE "Enrollments" ADD COLUMN "NativeRequestHash" TEXT NULL;"""),
+                    ("NativeCodeChallenge", """ALTER TABLE "Enrollments" ADD COLUMN "NativeCodeChallenge" TEXT NULL;"""),
+                    ("NativeCallbackUri", """ALTER TABLE "Enrollments" ADD COLUMN "NativeCallbackUri" TEXT NULL;"""),
+                    ("NativeStateHash", """ALTER TABLE "Enrollments" ADD COLUMN "NativeStateHash" TEXT NULL;"""),
+                    ("RecoverAgentId", """ALTER TABLE "Enrollments" ADD COLUMN "RecoverAgentId" TEXT NULL;"""),
+                    ("NativeAuthorizationCodeHash", """ALTER TABLE "Enrollments" ADD COLUMN "NativeAuthorizationCodeHash" TEXT NULL;"""),
+                    ("NativeAuthorizationCodeExpiresAt", """ALTER TABLE "Enrollments" ADD COLUMN "NativeAuthorizationCodeExpiresAt" TEXT NULL;""")
+                };
+
+                foreach (var column in missingColumns.Where(x => !columns.Contains(x.Name)))
+                    await db.Database.ExecuteSqlRawAsync(column.Sql, cancellationToken);
+
+                await db.Database.ExecuteSqlRawAsync(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS "IX_Enrollments_NativeRequestHash"
+                        ON "Enrollments" ("NativeRequestHash") WHERE "NativeRequestHash" IS NOT NULL;
+                    CREATE UNIQUE INDEX IF NOT EXISTS "IX_Enrollments_NativeAuthorizationCodeHash"
+                        ON "Enrollments" ("NativeAuthorizationCodeHash") WHERE "NativeAuthorizationCodeHash" IS NOT NULL;
+                    """,
+                    cancellationToken);
+            }
+            finally
+            {
+                if (shouldClose)
+                    await db.Database.CloseConnectionAsync();
+            }
+
+            return;
+        }
+
+        if (string.Equals(provider, "sqlserver", StringComparison.OrdinalIgnoreCase))
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                """
+                IF COL_LENGTH(N'dbo.Enrollments', N'NativeRequestHash') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [NativeRequestHash] nvarchar(64) NULL;
+                IF COL_LENGTH(N'dbo.Enrollments', N'NativeCodeChallenge') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [NativeCodeChallenge] nvarchar(64) NULL;
+                IF COL_LENGTH(N'dbo.Enrollments', N'NativeCallbackUri') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [NativeCallbackUri] nvarchar(256) NULL;
+                IF COL_LENGTH(N'dbo.Enrollments', N'NativeStateHash') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [NativeStateHash] nvarchar(64) NULL;
+                IF COL_LENGTH(N'dbo.Enrollments', N'RecoverAgentId') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [RecoverAgentId] nvarchar(64) NULL;
+                IF COL_LENGTH(N'dbo.Enrollments', N'NativeAuthorizationCodeHash') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [NativeAuthorizationCodeHash] nvarchar(64) NULL;
+                IF COL_LENGTH(N'dbo.Enrollments', N'NativeAuthorizationCodeExpiresAt') IS NULL
+                    ALTER TABLE [dbo].[Enrollments] ADD [NativeAuthorizationCodeExpiresAt] datetimeoffset NULL;
+
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_Enrollments_NativeRequestHash' AND [object_id] = OBJECT_ID(N'dbo.Enrollments'))
+                    CREATE UNIQUE INDEX [IX_Enrollments_NativeRequestHash]
+                        ON [dbo].[Enrollments] ([NativeRequestHash]) WHERE [NativeRequestHash] IS NOT NULL;
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_Enrollments_NativeAuthorizationCodeHash' AND [object_id] = OBJECT_ID(N'dbo.Enrollments'))
+                    CREATE UNIQUE INDEX [IX_Enrollments_NativeAuthorizationCodeHash]
+                        ON [dbo].[Enrollments] ([NativeAuthorizationCodeHash]) WHERE [NativeAuthorizationCodeHash] IS NOT NULL;
+                """,
+                cancellationToken);
+            return;
+        }
+
+        throw new InvalidOperationException("Unsupported database provider for native enrollment schema upgrade.");
+    }
 }

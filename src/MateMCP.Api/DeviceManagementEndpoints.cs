@@ -142,6 +142,7 @@ public static class DeviceManagementEndpoints
         if (target is null) return Results.NotFound();
 
         context.Response.Headers.CacheControl = "no-store";
+        context.Items["MateMCP.ReferrerPolicy"] = "no-referrer";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, context.RequestAborted);

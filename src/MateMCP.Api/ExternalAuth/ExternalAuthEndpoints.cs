@@ -34,6 +34,9 @@ public static class ExternalAuthEndpoints
             properties.Items["returnUrl"] = returnUrl;
             properties.Items["mode"] = mode;
             properties.Items["intent"] = intent;
+            if (string.Equals(context.Request.Query["prompt"], "select_account", StringComparison.Ordinal) &&
+                definition.Id is "google" or "microsoft")
+                properties.Parameters["prompt"] = "select_account";
 
             if (intent == "link")
             {

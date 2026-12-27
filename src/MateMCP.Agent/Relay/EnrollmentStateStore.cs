@@ -14,10 +14,20 @@ public sealed class EnrollmentStateStore
         _configurationPath = configurationPath;
     }
 
-    public void MarkEnrolled(string agentId)
+    public void SuppressEnrollmentIfUnenrolled()
+    {
+        Update(relay =>
+        {
+            if (string.IsNullOrWhiteSpace(relay["DeviceId"]?.GetValue<string>()))
+                relay["EnrollmentSuppressed"] = true;
+        });
+    }
+
+    public void MarkEnrolled(string agentId, string accountEmail)
         => Update(relay =>
         {
             relay["DeviceId"] = agentId;
+            relay["AccountEmail"] = accountEmail;
             relay["EnrollmentSuppressed"] = false;
         });
 
@@ -25,11 +35,17 @@ public sealed class EnrollmentStateStore
         => Update(relay =>
         {
             relay["DeviceId"] = null;
+            relay["AccountEmail"] = null;
             relay["EnrollmentSuppressed"] = true;
         });
 
     public void EnableEnrollment()
-        => Update(relay => relay["EnrollmentSuppressed"] = false);
+        => Update(relay =>
+        {
+            relay["EnrollmentSuppressed"] = false;
+            if (string.IsNullOrWhiteSpace(relay["DeviceId"]?.GetValue<string>()))
+                relay["AccountEmail"] = null;
+        });
 
     private void Update(Action<JsonObject> update)
     {
@@ -43,7 +59,10 @@ public sealed class EnrollmentStateStore
                 ?? throw new InvalidOperationException("MateMCP Agent configuration does not contain the Relay section.");
 
             update(relay);
-            File.WriteAllText(_configurationPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine);
+            var temporaryPath = _configurationPath + ".tmp";
+            File.WriteAllText(temporaryPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine);
+            ConfigurationBootstrap.TryRestrictPermissions(temporaryPath);
+            File.Move(temporaryPath, _configurationPath, overwrite: true);
             ConfigurationBootstrap.TryRestrictPermissions(_configurationPath);
         }
     }

@@ -643,7 +643,7 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
         Assert.Contains("/portal/portal.css", loginHtml, StringComparison.Ordinal);
         Assert.Contains("/portal/analytics.js", loginHtml, StringComparison.Ordinal);
         Assert.Contains("autocomplete=\"current-password\"", loginHtml, StringComparison.Ordinal);
-        Assert.DoesNotContain("Create an account", loginHtml, StringComparison.Ordinal);
+        Assert.Contains("Create an account", loginHtml, StringComparison.Ordinal);
         Assert.Contains("Keep your AI working", loginHtml, StringComparison.Ordinal);
         Assert.True(login.Headers.CacheControl?.NoStore);
         Assert.True(login.Headers.TryGetValues("Content-Security-Policy", out var csp));
@@ -654,11 +654,29 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
         Assert.Contains(csp, value => value.Contains("connect-src 'self' https://cloudflareinsights.com https://*.google-analytics.com", StringComparison.Ordinal));
 
         using var register = await client.GetAsync("/register?returnUrl=%2Faccount");
-        Assert.Equal(HttpStatusCode.Redirect, register.StatusCode);
-        Assert.Equal("/login?returnUrl=%2Faccount", register.Headers.Location?.OriginalString);
+        Assert.Equal(HttpStatusCode.OK, register.StatusCode);
+        Assert.True(register.Headers.CacheControl?.NoStore);
+        var registerHtml = await register.Content.ReadAsStringAsync();
+        Assert.Contains("Create your MateMCP account", registerHtml, StringComparison.Ordinal);
+        Assert.Contains("verified identity provider", registerHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\\\"auth-form\\\"", registerHtml, StringComparison.Ordinal);
 
         using var blockedRegistration = await PostPortalFormAsync(client, "/register", "/login");
         Assert.Equal(HttpStatusCode.Gone, blockedRegistration.StatusCode);
+
+        using var nativeAuthorization = await client.GetAsync("/native/authorize");
+        Assert.Equal(HttpStatusCode.OK, nativeAuthorization.StatusCode);
+        Assert.True(nativeAuthorization.Headers.CacheControl?.NoStore);
+        Assert.Equal("no-referrer", nativeAuthorization.Headers.GetValues("Referrer-Policy").Single());
+        Assert.True(nativeAuthorization.Headers.TryGetValues("Content-Security-Policy", out var nativeCsp));
+        Assert.Contains(nativeCsp, value => value.Contains("form-action 'self' http://127.0.0.1:*", StringComparison.Ordinal));
+        using var nativeScript = await client.GetAsync("/portal/native-authorization.js");
+        nativeScript.EnsureSuccessStatusCode();
+        var nativeScriptContent = await nativeScript.Content.ReadAsStringAsync();
+        Assert.Contains("sessionStorage", nativeScriptContent, StringComparison.Ordinal);
+        Assert.Contains("returnToLogin(true)", nativeScriptContent, StringComparison.Ordinal);
+        Assert.Contains("prompt", nativeScriptContent, StringComparison.Ordinal);
+        Assert.Contains("/logout?returnUrl=%2Fnative%2Fauthorize", nativeScriptContent, StringComparison.Ordinal);
 
         using var styles = await client.GetAsync("/portal/portal.css");
         styles.EnsureSuccessStatusCode();
