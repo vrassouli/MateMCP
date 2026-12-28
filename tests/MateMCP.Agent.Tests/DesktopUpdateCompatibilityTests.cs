@@ -147,6 +147,7 @@ public sealed class DesktopUpdateCompatibilityTests
         Assert.Contains("launched from a MateMCP Agent shell", windowsInstaller, StringComparison.Ordinal);
         Assert.Contains("MateMCP-AgentBackup-", windowsInstaller, StringComparison.Ordinal);
         Assert.Contains("Automatic rollback failed", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("Copy-Item -Path (Join-Path $backupItem.FullName '*')", windowsInstaller, StringComparison.Ordinal);
         Assert.True(windowsInstaller.IndexOf("$stopDeadline", StringComparison.Ordinal)
             < windowsInstaller.IndexOf("Get-ChildItem $Target", StringComparison.Ordinal));
         Assert.True(windowsInstaller.IndexOf("Move-Item -LiteralPath $item.FullName -Destination $AgentPayloadBackup", StringComparison.Ordinal)

@@ -169,7 +169,31 @@ catch {
         }
 
         Get-ChildItem $AgentPayloadBackup -Force | ForEach-Object {
-            Move-Item -LiteralPath $_.FullName -Destination $Target -ErrorAction Stop
+            $backupItem = $_
+            $destination = Join-Path $Target $backupItem.Name
+
+            if (Test-Path -LiteralPath $destination) {
+                $destinationItem = Get-Item -LiteralPath $destination -Force
+                if ($backupItem.PSIsContainer -and $destinationItem.PSIsContainer) {
+                    $backupChildren = @(Get-ChildItem $backupItem.FullName -Force)
+                    if ($backupChildren.Count -gt 0) {
+                        Copy-Item -Path (Join-Path $backupItem.FullName '*') -Destination $destination -Recurse -Force -ErrorAction Stop
+                    }
+                    Remove-Item -LiteralPath $backupItem.FullName -Recurse -Force -ErrorAction Stop
+                }
+                elseif (-not $backupItem.PSIsContainer -and -not $destinationItem.PSIsContainer) {
+                    # A failed directory move can leave the original item in place
+                    # and a partial duplicate in the backup. Restore the backup copy.
+                    Copy-Item -LiteralPath $backupItem.FullName -Destination $destination -Force -ErrorAction Stop
+                    Remove-Item -LiteralPath $backupItem.FullName -Force -ErrorAction Stop
+                }
+                else {
+                    throw "Cannot restore '$($backupItem.Name)' because the destination already exists with a different item type."
+                }
+            }
+            else {
+                Move-Item -LiteralPath $backupItem.FullName -Destination $Target -ErrorAction Stop
+            }
         }
     }
     catch {
