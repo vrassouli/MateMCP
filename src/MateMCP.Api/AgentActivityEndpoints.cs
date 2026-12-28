@@ -19,7 +19,7 @@ public static partial class AgentActivityEndpoints
             AgentActivityReport report,
             ControlPlaneDbContext db) =>
         {
-            if (!SecretEquals(context.Request.Headers["X-MateMCP-Internal-Key"].ToString(), internalKey))
+            if (string.IsNullOrWhiteSpace(internalKey) || !SecretEquals(context.Request.Headers["X-MateMCP-Internal-Key"].ToString(), internalKey))
                 return Results.Unauthorized();
 
             var type = NormalizeType(report.Type);
@@ -56,8 +56,34 @@ public static partial class AgentActivityEndpoints
                 Message: SanitizeText(report.Message, 220),
                 DurationMs: NormalizeDuration(report.DurationMs),
                 RequestId: SanitizeIdentifier(report.RequestId, 96),
-                Project: SanitizeProject(report.Project));
+                Project: SanitizeProject(report.Project),
+                ClientKey: SanitizeIdentifier(report.ClientKey, 48),
+                ClientName: SanitizeText(report.ClientName, 80),
+                SessionId: SanitizeIdentifier(report.SessionId, 96));
 
+            if (stored.ClientKey is { Length: > 0 } clientKey && stored.ClientName is { Length: > 0 } clientName)
+            {
+                var now = DateTimeOffset.UtcNow;
+                var knownClient = await db.AgentRuntimeClients.SingleOrDefaultAsync(
+                    x => x.AgentDeviceId == agent.Id && x.ClientKey == clientKey,
+                    context.RequestAborted);
+                if (knownClient is null)
+                {
+                    db.AgentRuntimeClients.Add(new AgentRuntimeClient
+                    {
+                        AgentDeviceId = agent.Id,
+                        ClientKey = clientKey,
+                        ClientName = clientName,
+                        FirstSeenAt = now,
+                        LastSeenAt = now
+                    });
+                }
+                else
+                {
+                    knownClient.ClientName = clientName;
+                    knownClient.LastSeenAt = now;
+                }
+            }
             db.AuditEvents.Add(new AuditEvent
             {
                 UserId = agent.OwnerId,
@@ -98,7 +124,10 @@ public static partial class AgentActivityEndpoints
                     DurationMs: NormalizeDuration(stored.DurationMs),
                     RequestId: SanitizeIdentifier(stored.RequestId, 96),
                     CreatedAt: auditEvent.CreatedAt,
-                    Project: SanitizeProject(stored.Project));
+                    Project: SanitizeProject(stored.Project),
+                    ClientKey: SanitizeIdentifier(stored.ClientKey, 48),
+                    ClientName: SanitizeText(stored.ClientName, 80),
+                    SessionId: SanitizeIdentifier(stored.SessionId, 96));
             }
             catch (JsonException)
             {
@@ -223,7 +252,10 @@ public sealed record AgentActivityReport(
     string? Message = null,
     double? DurationMs = null,
     string? RequestId = null,
-    string? Project = null);
+    string? Project = null,
+    string? ClientKey = null,
+    string? ClientName = null,
+    string? SessionId = null);
 
 public sealed record AgentActivityEntry(
     string Category,
@@ -235,7 +267,10 @@ public sealed record AgentActivityEntry(
     double? DurationMs,
     string? RequestId,
     DateTimeOffset CreatedAt,
-    string? Project = null);
+    string? Project = null,
+    string? ClientKey = null,
+    string? ClientName = null,
+    string? SessionId = null);
 
 internal sealed record StoredAgentActivity(
     int Version,
@@ -245,4 +280,7 @@ internal sealed record StoredAgentActivity(
     string Message,
     double? DurationMs,
     string? RequestId,
-    string? Project = null);
+    string? Project = null,
+    string? ClientKey = null,
+    string? ClientName = null,
+    string? SessionId = null);

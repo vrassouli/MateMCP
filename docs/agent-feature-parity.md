@@ -12,6 +12,7 @@ MateMCP ships one Agent application for macOS and Windows. Supported Agent capab
 | Built-in web research (Bing search, DuckDuckGo Lite fallback, direct public-page reader) | Shared Agent implementation | Shared Agent implementation | WebResearchService/WebPageReader tests plus macOS/Windows Agent build/package CI; outbound internet access is required |
 | Project-scoped filesystem metadata and bounded UTF-8 range reads (filesystem_stat, filesystem_list metadata, filesystem_read byte offsets) | Shared Agent implementation | Shared Agent implementation | FileSystemToolsTests plus macOS/Windows Agent build/package CI |
 | Generic interactive terminal sessions | PTY via shared `shell_session_*` MCP tools | ConPTY via shared `shell_session_*` MCP tools | Shared interactive-shell tests plus real SSH password-authentication integration test through the generic API |
+| Multi-client MCP isolation and fair-use limits | Shared Agent implementation | Shared Agent implementation | Signed OAuth grant identity; session-scoped approvals and shell sessions; exclusive browser/desktop lease; persisted system/Agent/client quotas enforced by Agent and Relay; admin limits portal; Agent/Relay/API regression suites |
 | Desktop visual inspection (`screen_list`, `window_list`, `screen_capture`) | CoreGraphics/Quartz discovery and `screencapture`; requires macOS Screen Recording permission for pixels | Win32 discovery and signed-in desktop capture with per-monitor DPI awareness | Shared tool-contract tests plus Windows/macOS build/package jobs; real packaged screenshot verification remains required before #126 is closed |
 | Native actionable approval notifications | Notification Center actions | Windows App SDK notifications when supported; unpackaged Win32 toast fallback otherwise | Companion build plus notification fallback regression coverage; real desktop field verification remains required after packaging changes |
 | Named secret management | macOS Keychain | Windows Credential Manager | Platform credential-store integration test |
@@ -30,6 +31,25 @@ MateMCP ships one Agent application for macOS and Windows. Supported Agent capab
 ## Interactive terminal design rule
 
 The PTY/ConPTY session API is intentionally protocol-agnostic. SSH, FTP clients, database shells, package managers, REPLs, `sudo`, and other interactive CLI programs must use the same generic `shell_session_start` → `shell_session_read` → `shell_session_write` / `shell_session_send_secret` → `shell_session_close` flow. Platform parity must be solved inside the shared terminal implementation, not by publishing OS- or protocol-specific MCP tools.
+
+## Multi-client isolation
+
+- Relay derives a stable client key from the validated OAuth principal and authorization grant. It signs the client key, display name, MCP logical session ID, request ID, and operation ID for the Agent. The Agent rejects missing/invalid internal signatures and does not treat caller-supplied headers as identity proof.
+- AllowSession approval decisions are scoped to the owning client key and MCP session. Persistent AllowAlways policies deliberately remain Agent-wide; this change does not silently reinterpret their existing semantics.
+- Every interactive shell session is bound to the client key and MCP session that created it. Read, write, secret injection, command inspection, and close enforce that ownership. Companion local management remains a trusted local control path.
+- Browser automation and native Computer Use share one per-Agent exclusive interactive lease because they use shared browser/desktop state. The lease is owned by one client/session, renews on use, expires after a configurable idle period (five minutes by default) once in-flight owner requests finish, and can be explicitly released with computer_use_release. Companion shows the owning client; local Stop overrides every remote lease.
+- Runtime activity includes the validated client display name and bounded MCP session identifier, alongside method/tool name and safe outcome metadata. MCP arguments, command text, request/response bodies, credentials, and secrets remain excluded.
+- Per-client request/concurrency/rate quotas have persisted admin-managed policy and regression coverage. See the runtime limits section below.
+## Runtime limits
+
+- Runtime limits are persisted in AgentRuntimeLimitPolicies. Precedence is OAuth client override → Agent override → system default. Empty Agent/client override fields inherit; the eight base system fairness values are required; optional operational fields inherit built-in defaults.
+- The administration portal is /admin/limits, protected by the admin authorization policy and antiforgery validation. Every policy update is saved with an admin.runtime_limits.updated audit event.
+- AgentRuntimeClients is the durable, per-Agent list of validated OAuth grant identities. It stores only the bounded stable client key, display name, and first/last-seen timestamps; it never stores OAuth tokens or raw grant identifiers.
+- The Agent reads its own effective snapshot from /api/agents/{agentId}/runtime-limits using its enrolled device credential. Relay reads the active-Agent snapshot from /internal/relay/runtime-limits using the configured internal key. Both poll every 20 seconds and apply only newer policy versions.
+- Relay enforces per-Agent and per-client pending-request capacity. Its request scheduler enforces per-Agent and per-client concurrency for relayed work. The Agent applies a shared final concurrency gate to all MCP requests (relayed and direct/local), applies global and per-client fixed-window rate limits to /mcp, and enforces shell-session admission limits.
+- Lowering concurrency or shell limits does not terminate already-running work or sessions. Lowering pending capacity rejects new requests while existing pending requests drain. Rate-limit changes use the current fixed-window counters.
+- Browser automation and native Computer Use remain a shared exclusive resource protected by a configurable idle lease (five minutes by default). Separate browser contexts per OAuth client are not implemented; simultaneous browser/desktop control is intentionally serialized.
+- System and Agent operational settings cover shell lifetime/buffers, interactive lease duration, MCP payload size, Relay timeout/reconnect grace, and Code Mode admission/batches/timeout on both platforms. Security ceilings remain fixed. See docs/runtime-limits.md.
 
 ## Change checklist
 

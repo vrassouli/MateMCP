@@ -1,4 +1,4 @@
-﻿namespace MateMCP.Relay;
+namespace MateMCP.Relay;
 
 public static class McpScopePolicy
 {
@@ -58,6 +58,7 @@ public static class McpScopePolicy
         "shell_session_write" or
         "shell_session_send_secret" or
         "shell_session_close" or
+        "computer_use_release" or
         "mouse_move" or
         "mouse_click" or
         "mouse_drag" or

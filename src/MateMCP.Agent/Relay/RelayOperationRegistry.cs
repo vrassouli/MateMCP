@@ -34,6 +34,7 @@ internal sealed class RelayOperationRegistry
         CancellationToken waitCancellation)
     {
         var operationId = string.IsNullOrWhiteSpace(request.OperationId) ? request.Id : request.OperationId;
+        var operationKey = CreateOperationKey(request, operationId);
         var fingerprint = Fingerprint(request);
         OperationEntry entry;
         var created = false;
@@ -41,7 +42,7 @@ internal sealed class RelayOperationRegistry
         lock (_gate)
         {
             PruneLocked(_utcNow());
-            if (_operations.TryGetValue(operationId, out entry!))
+            if (_operations.TryGetValue(operationKey, out entry!))
             {
                 if (!string.Equals(entry.Fingerprint, fingerprint, StringComparison.Ordinal))
                     throw new RelayOperationConflictException(operationId);
@@ -49,8 +50,8 @@ internal sealed class RelayOperationRegistry
             else
             {
                 EnsureCapacityLocked();
-                entry = new OperationEntry(operationId, fingerprint, _utcNow());
-                _operations.Add(operationId, entry);
+                entry = new OperationEntry(operationKey, fingerprint, _utcNow());
+                _operations.Add(operationKey, entry);
                 created = true;
             }
         }
@@ -92,7 +93,7 @@ internal sealed class RelayOperationRegistry
             lock (_gate)
             {
                 entry.CompletedAt = _utcNow();
-                if (entry.Completion.Task.IsCanceled) _operations.Remove(entry.OperationId);
+                if (entry.Completion.Task.IsCanceled) _operations.Remove(entry.Key);
             }
         }
     }
@@ -103,7 +104,7 @@ internal sealed class RelayOperationRegistry
         {
             var completed = _operations.Values.Where(x => x.CompletedAt is not null).OrderBy(x => x.CompletedAt).FirstOrDefault();
             if (completed is null) throw new RelayOperationCapacityException(_maxEntries);
-            _operations.Remove(completed.OperationId);
+            _operations.Remove(completed.Key);
         }
     }
 
@@ -111,9 +112,15 @@ internal sealed class RelayOperationRegistry
     {
         foreach (var id in _operations.Values
                      .Where(x => x.CompletedAt is not null && now - x.CompletedAt.Value >= _retention)
-                     .Select(x => x.OperationId)
+                     .Select(x => x.Key)
                      .ToArray())
             _operations.Remove(id);
+    }
+
+    private static string CreateOperationKey(RelayRequest request, string operationId)
+    {
+        var clientKey = string.IsNullOrWhiteSpace(request.ClientKey) ? $"legacy-request:{request.Id}" : request.ClientKey;
+        return string.Join('\n', clientKey, request.SessionId, operationId);
     }
 
     private static string Fingerprint(RelayRequest request)
@@ -122,9 +129,9 @@ internal sealed class RelayOperationRegistry
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     }
 
-    private sealed class OperationEntry(string operationId, string fingerprint, DateTimeOffset createdAt)
+    private sealed class OperationEntry(string key, string fingerprint, DateTimeOffset createdAt)
     {
-        public string OperationId { get; } = operationId;
+        public string Key { get; } = key;
         public string Fingerprint { get; } = fingerprint;
         public DateTimeOffset CreatedAt { get; } = createdAt;
         public DateTimeOffset? CompletedAt { get; set; }

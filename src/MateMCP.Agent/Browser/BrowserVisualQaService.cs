@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Text;
+using MateMCP.Agent.Context;
 
 namespace MateMCP.Agent.Browser;
 
@@ -49,7 +50,7 @@ public sealed record VisualCompareResult(
     IReadOnlyList<VisualDiffRegion> Regions);
 
 internal sealed record VisualPixelBuffer(int Width, int Height, byte[] Rgba);
-internal sealed record StoredVisualCapture(VisualCaptureMetadata Metadata, byte[] PngBytes, VisualPixelBuffer Pixels);
+internal sealed record StoredVisualCapture(VisualCaptureMetadata Metadata, byte[] PngBytes, VisualPixelBuffer Pixels, string OwnerClientKey, string OwnerSessionId);
 
 public sealed class BrowserVisualQaService
 {
@@ -128,7 +129,8 @@ public sealed class BrowserVisualQaService
             state.Snapshot.Truncated,
             masks.Count,
             state.Snapshot);
-        _captures[id] = new StoredVisualCapture(metadata, state.Screenshot.Bytes, pixels);
+        var owner = AgentRequestContextAccessor.Ambient ?? AgentRequestContext.Local(null);
+        _captures[id] = new StoredVisualCapture(metadata, state.Screenshot.Bytes, pixels, owner.ClientKey, owner.SessionId);
         EnforceBound();
         return new VisualCaptureResult(metadata, state.Screenshot.Bytes, state.Screenshot.MimeType);
     }
@@ -137,8 +139,9 @@ public sealed class BrowserVisualQaService
     {
         CleanupExpired();
         tolerance = Math.Clamp(tolerance, 0, 255);
-        var before = Get(beforeId);
-        var after = Get(afterId);
+        var owner = AgentRequestContextAccessor.Ambient ?? AgentRequestContext.Local(null);
+        var before = Get(beforeId, owner);
+        var after = Get(afterId, owner);
         return ComparePixels(before.Metadata.Id, before.Pixels, after.Metadata.Id, after.Pixels, tolerance);
     }
 
@@ -188,13 +191,18 @@ public sealed class BrowserVisualQaService
             regions);
     }
 
-    private StoredVisualCapture Get(string id)
+    private StoredVisualCapture Get(string id, AgentRequestContext owner)
     {
         if (string.IsNullOrWhiteSpace(id) || !_captures.TryGetValue(id.Trim(), out var capture))
             throw new KeyNotFoundException($"Visual capture '{id}' was not found or has expired.");
+        if (!IsOwner(capture.OwnerClientKey, capture.OwnerSessionId, owner))
+            throw new UnauthorizedAccessException("Visual capture belongs to a different AI client or logical session.");
         return capture;
     }
 
+    internal static bool IsOwner(string clientKey, string sessionId, AgentRequestContext owner)
+        => string.Equals(clientKey, owner.ClientKey, StringComparison.Ordinal) &&
+           string.Equals(sessionId, owner.SessionId, StringComparison.Ordinal);
     private static IReadOnlyList<string> NormalizeMasks(IReadOnlyList<string>? masks)
     {
         if (masks is null || masks.Count == 0) return [];

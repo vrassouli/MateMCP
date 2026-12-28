@@ -93,6 +93,16 @@ public sealed class BrowserAutomationTests
         => Assert.Equal(expected, BrowserAutomationService.NormalizeBrowserKey(input));
 
     [Fact]
+    public void Browser_editing_commands_use_cdp_protocol_tokens()
+    {
+        Assert.Equal(new[] { "selectAll" }, BrowserAutomationService.BrowserEditingCommands("A", ["CTRL"], keyDown: true));
+        Assert.Equal(new[] { "selectAll" }, BrowserAutomationService.BrowserEditingCommands("A", ["META"], keyDown: true));
+        Assert.Equal(new[] { "undo" }, BrowserAutomationService.BrowserEditingCommands("Z", ["META"], keyDown: true));
+        Assert.Equal(new[] { "redo" }, BrowserAutomationService.BrowserEditingCommands("Z", ["META", "SHIFT"], keyDown: true));
+        Assert.Empty(BrowserAutomationService.BrowserEditingCommands("A", ["META"], keyDown: false));
+        Assert.Empty(BrowserAutomationService.BrowserEditingCommands("A", [], keyDown: true));
+    }
+    [Fact]
     public void Unsupported_browser_key_is_rejected()
         => Assert.Throws<ArgumentException>(() => BrowserAutomationService.NormalizeBrowserKey("MAGIC_KEY"));
 

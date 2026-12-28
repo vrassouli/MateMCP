@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using MateMCP.Agent.Audit;
+using MateMCP.Agent.Context;
 using MateMCP.Agent.Configuration;
 using MateMCP.Agent.Desktop;
 using MateMCP.Agent.Diagnostics;
@@ -51,6 +52,11 @@ builder.Services.AddSingleton<IAgentCredentialStore>(credentialStore);
 builder.Services.AddSingleton(agentLogStore);
 builder.Services.AddSingleton(new LocalAccessCredential(localAccessToken));
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton<AgentRequestContextAuthenticator>();
+builder.Services.AddSingleton<AgentRequestContextAccessor>();
+builder.Services.AddSingleton<AgentRuntimeLimitsProvider>();
+builder.Services.AddSingleton<AgentRequestRateLimiter>();
+builder.Services.AddSingleton<AgentRequestConcurrencyLimiter>();
 builder.Services.AddSingleton(new EnrollmentStateStore(userConfigPath));
 builder.Services.AddSingleton(new CodeModeSettingsStore(userConfigPath));
 builder.Services.AddSingleton<DeviceManagementService>();
@@ -62,6 +68,7 @@ builder.Services.AddSingleton<ProjectRegistry>();
 builder.Services.AddSingleton<ProjectConfigurationService>();
 builder.Services.AddSingleton(sp => new SkillMemoryStore(sp.GetRequiredService<ProjectRegistry>(), Path.Combine(Path.GetDirectoryName(userConfigPath)!, "skills-memory.json")));
 builder.Services.AddSingleton<AuditLog>();
+builder.Services.AddSingleton<CodeModeAdmission>();
 builder.Services.AddSingleton<CodeModeExecutor>();
 builder.Services.AddSingleton<ICodeModeExecutor>(sp => sp.GetRequiredService<CodeModeExecutor>());
 builder.Services.AddSingleton<ApprovalPolicyStore>();
@@ -103,9 +110,9 @@ builder.Services.AddHttpClient(WebPageReader.HttpClientName, client =>
 builder.Services.AddSingleton<WebPageReader>();
 builder.Services.AddHostedService<AgentPowerInhibitionService>(sp => sp.GetRequiredService<AgentPowerInhibitionService>());
 builder.Services.AddHostedService<BackgroundDesktopUpdateService>(sp => sp.GetRequiredService<BackgroundDesktopUpdateService>());
-
+builder.Services.AddHostedService<AgentRuntimeLimitsSyncService>();
 builder.Services.AddHostedService<RelayConnector>();
-builder.Services.AddRateLimiter(o => o.AddFixedWindowLimiter("mcp", limiter => { limiter.PermitLimit = 120; limiter.Window = TimeSpan.FromMinutes(1); limiter.QueueLimit = 0; }));
+
 builder.Services.AddMcpServer().WithHttpTransport(o =>
 {
     o.SessionMode = HttpServerSessionMode.Stateless;
@@ -118,6 +125,7 @@ builder.Services.AddMcpServer().WithHttpTransport(o =>
 }).WithToolsFromAssembly();
 
 var app = builder.Build();
+ComputerUseSessionManager.Shared.ConfigureRuntimeLimits(app.Services.GetRequiredService<AgentRuntimeLimitsProvider>());
 try
 {
     var migration = await app.Services.GetRequiredService<SkillMemoryStore>().MigrateLegacyProjectItemsAsync(CancellationToken.None);
@@ -132,7 +140,10 @@ catch (Exception ex)
 {
     app.Logger.LogError(ex, "Could not migrate legacy project-scoped Skills & Memory. Existing data was left in place for a later retry.");
 }
-app.UseRateLimiter(); app.UseMiddleware<BearerTokenMiddleware>();
+app.UseMiddleware<BearerTokenMiddleware>();
+app.UseMiddleware<AgentRequestRateLimitMiddleware>();
+app.UseMiddleware<AgentMcpBodyLimitMiddleware>();
+app.UseMiddleware<AgentRequestConcurrencyMiddleware>();
 app.Use(async (context, next) =>
 {
     if (!context.Request.Path.StartsWithSegments("/mcp"))
@@ -612,7 +623,7 @@ app.MapDelete("/secrets/{name}", async (string name, HttpContext context, UserSe
     catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or PlatformNotSupportedException) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status400BadRequest); }
 });
 
-app.MapMcp("/mcp").RequireRateLimiting("mcp");
+app.MapMcp("/mcp");
 try
 {
     app.Run();

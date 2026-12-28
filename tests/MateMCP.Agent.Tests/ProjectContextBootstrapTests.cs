@@ -40,11 +40,60 @@ public sealed class ProjectContextBootstrapTests : IDisposable
         Assert.True(File.Exists(target));
         Assert.Equal("hello", await File.ReadAllTextAsync(target));
 
+        var stat = JsonSerializer.SerializeToElement(await tools.Stat("Demo", "output.txt", includeSha256: true));
+        var originalHash = stat.GetProperty("sha256").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(originalHash));
+
+        var updated = JsonSerializer.SerializeToElement(await tools.Write("Demo", "output.txt", "updated", lease, originalHash));
+        Assert.Equal("written", updated.GetProperty("status").GetString());
+        Assert.Equal("updated", await File.ReadAllTextAsync(target));
+
+        var stale = JsonSerializer.SerializeToElement(await tools.Write("Demo", "output.txt", "stale overwrite", lease, originalHash));
+        Assert.Equal("conflict", stale.GetProperty("status").GetString());
+        Assert.Equal("content_changed", stale.GetProperty("reason").GetString());
+        Assert.Equal(lease, stale.GetProperty("contextLease").GetString());
+        Assert.Equal("updated", await File.ReadAllTextAsync(target));
+
+        var missingHash = JsonSerializer.SerializeToElement(await tools.Write("Demo", "output.txt", "blind overwrite", lease));
+        Assert.Equal("conflict", missingHash.GetProperty("status").GetString());
+        Assert.Equal("expected_sha256_required", missingHash.GetProperty("reason").GetString());
+        Assert.Equal(lease, missingHash.GetProperty("contextLease").GetString());
+        Assert.Equal("updated", await File.ReadAllTextAsync(target));
+
         var events = await audit.ReadAsync();
         Assert.Contains(events, x => x.Capability == "context.bootstrap");
         Assert.Contains(events, x => x.Capability == "context.reuse");
     }
 
+    [Fact]
+    public async Task Filesystem_write_updates_the_target_of_an_internal_file_symlink()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        var (options, projects, memory, audit) = CreateServices();
+        await File.WriteAllTextAsync(Path.Combine(_root, "AGENTS.md"), "Read repository instructions before writing.");
+        var target = Path.Combine(_root, "target.txt");
+        var link = Path.Combine(_root, "alias.txt");
+        await File.WriteAllTextAsync(target, "original");
+        File.CreateSymbolicLink(link, target);
+
+        var tools = new FileSystemTools(projects, memory, audit, Options.Create(options));
+        var stat = JsonSerializer.SerializeToElement(await tools.Stat("Demo", "target.txt", includeSha256: true));
+        var expectedHash = stat.GetProperty("sha256").GetString();
+
+        var preflight = JsonSerializer.SerializeToElement(
+            await tools.Write("Demo", "alias.txt", "updated", expectedSha256: expectedHash));
+        Assert.Equal("context_required", preflight.GetProperty("status").GetString());
+        var lease = preflight.GetProperty("contextLease").GetString();
+
+        var result = JsonSerializer.SerializeToElement(
+            await tools.Write("Demo", "alias.txt", "updated", lease, expectedHash));
+
+        Assert.Equal("written", result.GetProperty("status").GetString());
+        Assert.Equal("updated", await File.ReadAllTextAsync(target));
+        Assert.NotNull(new FileInfo(link).LinkTarget);
+    }
     [Fact]
     public async Task Changed_repository_instructions_invalidate_existing_lease()
     {

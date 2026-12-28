@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using MateMCP.Agent.Configuration;
+using MateMCP.Agent.Context;
 using Microsoft.Extensions.Options;
 using Porta.Pty;
 
@@ -11,11 +12,14 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, ShellSession> _sessions = new(StringComparer.Ordinal);
     private readonly InteractiveShellOptions _settings;
-    private readonly SemaphoreSlim _sessionSlots;
+    private readonly AgentRuntimeLimitsProvider? _runtimeLimits;
+    private readonly object _admissionGate = new();
+    private readonly Dictionary<string, int> _clientReservations = new(StringComparer.Ordinal);
+    private int _sessionReservations;
     private readonly Timer _cleanupTimer;
     private int _disposed;
 
-    public InteractiveShellSessionManager(IOptions<MateOptions> options)
+    public InteractiveShellSessionManager(IOptions<MateOptions> options, AgentRuntimeLimitsProvider? runtimeLimits = null)
     {
         var configured = options.Value.InteractiveShell ?? new InteractiveShellOptions();
         _settings = new InteractiveShellOptions
@@ -26,33 +30,45 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
             MaxOutputChars = Math.Clamp(configured.MaxOutputChars, 4_096, 2_000_000),
             MaxInputChars = Math.Clamp(configured.MaxInputChars, 1, 262_144)
         };
-        _sessionSlots = new SemaphoreSlim(_settings.MaxSessions, _settings.MaxSessions);
-        var cleanupPeriod = TimeSpan.FromSeconds(Math.Clamp(_settings.IdleTimeoutSeconds / 2, 1, 60));
+        _runtimeLimits = runtimeLimits;
+        var cleanupPeriod = TimeSpan.FromSeconds(1);
         _cleanupTimer = new Timer(_ => CleanupExpired(), null, cleanupPeriod, cleanupPeriod);
     }
 
     public int ActiveSessionCount => _sessions.Count;
 
-    public async Task<ShellSessionSnapshot> StartAsync(string command, string workingDirectory, CancellationToken ct)
+    public async Task<ShellSessionSnapshot> StartAsync(string command, string workingDirectory, CancellationToken ct, AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
         if (string.IsNullOrWhiteSpace(command)) throw new ArgumentException("Command cannot be empty.", nameof(command));
         if (command.Length > 32_768) throw new ArgumentException("Command is too large.", nameof(command));
+        ct.ThrowIfCancellationRequested();
         if (!Directory.Exists(workingDirectory)) throw new DirectoryNotFoundException(workingDirectory);
 
         CleanupExpired();
-        if (!await _sessionSlots.WaitAsync(0, ct))
-            throw new InvalidOperationException($"Interactive shell session limit ({_settings.MaxSessions}) reached.");
-
+        var admissionClientKey = owner?.ClientKey ?? "local";
+        using var reservation = ReserveSessionSlot(admissionClientKey);
         IPtyConnection? connection = null;
+        ShellSession? registeredSession = null;
         try
         {
             ThrowIfDisposed();
             var id = Guid.NewGuid().ToString("N");
             connection = await PtyProvider.SpawnAsync(CreateOptions(id, command, workingDirectory), ct);
-            var session = new ShellSession(id, command, workingDirectory, connection, _settings.MaxOutputChars, _settings.MaxInputChars);
-            if (!_sessions.TryAdd(id, session))
-                throw new InvalidOperationException("Could not register interactive shell session.");
+            var operational = _runtimeLimits?.Current.Operational;
+            var session = new ShellSession(id, command, workingDirectory, connection,
+                operational?.ShellMaxOutputChars ?? _settings.MaxOutputChars,
+                operational?.ShellMaxInputChars ?? _settings.MaxInputChars, owner, admissionClientKey,
+                operational?.ShellIdleTimeoutSeconds ?? _settings.IdleTimeoutSeconds,
+                operational?.ShellMaxLifetimeSeconds ?? _settings.MaxLifetimeSeconds);
+
+            lock (_admissionGate)
+            {
+                if (!_sessions.TryAdd(id, session))
+                    throw new InvalidOperationException("Could not register interactive shell session.");
+                reservation.Complete_NoLock();
+                registeredSession = session;
+            }
 
             connection = null;
             session.StartReader();
@@ -62,76 +78,141 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
         catch
         {
             connection?.Dispose();
-            _sessionSlots.Release();
+            if (registeredSession is not null && _sessions.TryRemove(registeredSession.Id, out var removed))
+                removed.Dispose();
             throw;
         }
     }
 
-    public IReadOnlyList<ShellSessionSnapshot> List()
+    private SessionReservation ReserveSessionSlot(string clientKey)
+    {
+        lock (_admissionGate)
+        {
+            var current = _runtimeLimits?.Current;
+            var agentLimit = current?.Agent.MaxShellSessions ?? _settings.MaxSessions;
+            var clientLimit = _runtimeLimits?.ForClient(clientKey).MaxShellSessions ?? agentLimit;
+            var clientActive = _sessions.Values.Count(x => string.Equals(x.AdmissionClientKey, clientKey, StringComparison.Ordinal));
+            var clientReserved = _clientReservations.GetValueOrDefault(clientKey);
+
+            if (_sessions.Count + _sessionReservations >= agentLimit)
+                throw new InvalidOperationException($"Interactive shell session limit for this Agent ({agentLimit}) reached.");
+            if (clientActive + clientReserved >= clientLimit)
+                throw new InvalidOperationException($"Interactive shell session limit for this AI client ({clientLimit}) reached.");
+
+            _sessionReservations++;
+            _clientReservations[clientKey] = clientReserved + 1;
+            return new SessionReservation(this, clientKey);
+        }
+    }
+
+    private void ReleaseReservation(string clientKey)
+    {
+        lock (_admissionGate) ReleaseReservation_NoLock(clientKey);
+    }
+
+    private void ReleaseReservation_NoLock(string clientKey)
+    {
+        if (_sessionReservations > 0) _sessionReservations--;
+        if (!_clientReservations.TryGetValue(clientKey, out var count)) return;
+        if (count <= 1) _clientReservations.Remove(clientKey);
+        else _clientReservations[clientKey] = count - 1;
+    }
+
+    private sealed class SessionReservation(InteractiveShellSessionManager owner, string clientKey) : IDisposable
+    {
+        private int _released;
+        public void Complete_NoLock()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+                owner.ReleaseReservation_NoLock(clientKey);
+        }
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+                owner.ReleaseReservation(clientKey);
+        }
+    }
+    public IReadOnlyList<ShellSessionSnapshot> List(AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
         CleanupExpired();
         return _sessions.Values
+            .Where(session => session.IsOwnedBy(owner))
             .Select(session => session.Snapshot(0, acknowledge: false))
             .OrderByDescending(snapshot => snapshot.LastTouched)
             .ToArray();
     }
-
-    public ShellSessionSnapshot Read(string sessionId, int offset)
+    public ShellSessionSnapshot Read(string sessionId, int offset, AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
         CleanupExpired();
-        return Get(sessionId).Snapshot(Math.Max(0, offset), acknowledge: true);
+        return Get(sessionId, owner).Snapshot(Math.Max(0, offset), acknowledge: true);
     }
 
-    public async Task WriteAsync(string sessionId, string text, bool submit, CancellationToken ct)
+    public async Task WriteAsync(string sessionId, string text, bool submit, CancellationToken ct, AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
         CleanupExpired();
-        await Get(sessionId).WriteAsync(text, submit, ct);
+        await Get(sessionId, owner).WriteAsync(text, submit, ct);
     }
 
-    public async Task WriteSecretAsync(string sessionId, string secret, bool submit, CancellationToken ct)
+    public async Task WriteSecretAsync(string sessionId, string secret, bool submit, CancellationToken ct, AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
         CleanupExpired();
-        await Get(sessionId).WriteSecretAsync(secret, submit, ct);
+        await Get(sessionId, owner).WriteSecretAsync(secret, submit, ct);
     }
 
-    public bool Close(string sessionId)
+    public bool Close(string sessionId, AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
+        if (!_sessions.TryGetValue(sessionId, out var current)) return false;
+        EnsureOwner(current, owner);
         if (!_sessions.TryRemove(sessionId, out var session)) return false;
         session.Dispose();
-        _sessionSlots.Release();
+
         return true;
     }
-
-    public string GetCommand(string sessionId)
+    public string GetCommand(string sessionId, AgentRequestContext? owner = null)
     {
         ThrowIfDisposed();
-        return Get(sessionId).Command;
+        return Get(sessionId, owner).Command;
     }
 
-    private ShellSession Get(string sessionId)
+    public string GetWorkingDirectory(string sessionId, AgentRequestContext? owner = null)
+    {
+        ThrowIfDisposed();
+        CleanupExpired();
+        return Get(sessionId, owner).WorkingDirectory;
+    }
+
+    private ShellSession Get(string sessionId, AgentRequestContext? owner = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var session))
             throw new KeyNotFoundException($"Interactive shell session '{sessionId}' was not found or has expired.");
+        EnsureOwner(session, owner);
         return session;
     }
 
+    private static void EnsureOwner(ShellSession session, AgentRequestContext? owner)
+    {
+        if (owner is null) return;
+        if (!string.Equals(session.OwnerClientKey, owner.ClientKey, StringComparison.Ordinal) ||
+            !string.Equals(session.OwnerSessionId, owner.SessionId, StringComparison.Ordinal))
+            throw new UnauthorizedAccessException("This shell session belongs to a different AI client or logical session.");
+    }
     private void CleanupExpired()
     {
         if (Volatile.Read(ref _disposed) != 0) return;
         var now = DateTimeOffset.UtcNow;
-        var idleCutoff = now.AddSeconds(-_settings.IdleTimeoutSeconds);
-        var lifetimeCutoff = now.AddSeconds(-_settings.MaxLifetimeSeconds);
+
+
         foreach (var pair in _sessions)
         {
-            if (pair.Value.LastTouched >= idleCutoff && pair.Value.CreatedAt >= lifetimeCutoff) continue;
+            if (now - pair.Value.LastTouched <= TimeSpan.FromSeconds(pair.Value.IdleTimeoutSeconds) && now - pair.Value.CreatedAt <= TimeSpan.FromSeconds(pair.Value.MaxLifetimeSeconds)) continue;
             if (!_sessions.TryRemove(pair.Key, out var removed)) continue;
             removed.Dispose();
-            _sessionSlots.Release();
+
         }
     }
 
@@ -190,7 +271,7 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
         {
             if (!_sessions.TryRemove(pair.Key, out var session)) continue;
             session.Dispose();
-            _sessionSlots.Release();
+
         }
         return ValueTask.CompletedTask;
     }
@@ -211,7 +292,7 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
         private bool _exited;
         private int? _exitCode;
 
-        public ShellSession(string id, string command, string workingDirectory, IPtyConnection connection, int maxOutputChars, int maxInputChars)
+        public ShellSession(string id, string command, string workingDirectory, IPtyConnection connection, int maxOutputChars, int maxInputChars, AgentRequestContext? owner, string admissionClientKey, int idleTimeoutSeconds, int maxLifetimeSeconds)
         {
             Id = id;
             Command = command;
@@ -219,6 +300,12 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
             _connection = connection;
             _maxOutputChars = maxOutputChars;
             _maxInputChars = maxInputChars;
+            AdmissionClientKey = admissionClientKey;
+            IdleTimeoutSeconds = idleTimeoutSeconds;
+            MaxLifetimeSeconds = maxLifetimeSeconds;
+            OwnerClientKey = owner?.ClientKey;
+            OwnerClientName = owner?.ClientName;
+            OwnerSessionId = owner?.SessionId;
             CreatedAt = DateTimeOffset.UtcNow;
             LastTouched = CreatedAt;
             _connection.ProcessExited += (_, e) =>
@@ -236,6 +323,15 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
         public string Id { get; }
         public string Command { get; }
         public string WorkingDirectory { get; }
+        public string AdmissionClientKey { get; }
+        public int IdleTimeoutSeconds { get; }
+        public int MaxLifetimeSeconds { get; }
+        public string? OwnerClientKey { get; }
+        public string? OwnerClientName { get; }
+        public string? OwnerSessionId { get; }
+        public bool IsOwnedBy(AgentRequestContext? owner) => owner is null ||
+            (string.Equals(OwnerClientKey, owner.ClientKey, StringComparison.Ordinal) &&
+             string.Equals(OwnerSessionId, owner.SessionId, StringComparison.Ordinal));
         public DateTimeOffset CreatedAt { get; }
         public DateTimeOffset LastTouched { get; private set; }
 

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using MateMCP.Agent.Audit;
+using MateMCP.Agent.Context;
 using MateMCP.Agent.Security;
 using ModelContextProtocol;
 
@@ -19,11 +20,13 @@ internal static class ShellSecretInjector
         IApprovalService approvals,
         AuditLog audit,
         CancellationToken cancellationToken,
-        string? project = null)
+        string? project = null,
+        AgentRequestContext? owner = null)
     {
         string command;
-        try { command = sessions.GetCommand(sessionId); }
+        try { command = sessions.GetCommand(sessionId, owner); }
         catch (KeyNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (UnauthorizedAccessException ex) { throw new McpException(ex.Message); }
 
         var available = await secrets.ListAsync(cancellationToken);
         var info = available.FirstOrDefault(x => string.Equals(x.Name, credential, StringComparison.OrdinalIgnoreCase));
@@ -61,10 +64,12 @@ internal static class ShellSecretInjector
         if (value is null) throw new McpException($"Named credential '{info.Name}' could not be resolved from the local secure store.");
         try
         {
-            await sessions.WriteSecretAsync(sessionId, value, submit, cancellationToken);
+            await sessions.WriteSecretAsync(sessionId, value, submit, cancellationToken, owner);
             await audit.WriteCredentialUsageAsync(info.Name, toolName, $"cmd:{commandFingerprint}", "injected", cancellationToken, project);
             return new { sessionId, credential = info.Name, injected = true, submit };
         }
+        catch (UnauthorizedAccessException ex) { throw new McpException(ex.Message); }
+        catch (KeyNotFoundException ex) { throw new McpException(ex.Message); }
         catch (ArgumentException ex) { throw new McpException(ex.Message); }
         finally { value = null; }
     }

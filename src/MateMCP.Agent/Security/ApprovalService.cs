@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using MateMCP.Agent.Audit;
 using MateMCP.Agent.Configuration;
+using MateMCP.Agent.Context;
+using Microsoft.AspNetCore.Http;
 using MateMCP.Agent.Desktop;
 using Microsoft.Extensions.Options;
 
@@ -33,7 +35,12 @@ public sealed record PendingApproval(
     string? Preview = null,
     bool CanAllowSession = true,
     bool CanAllowAlways = true,
-    IReadOnlyList<AssessmentContributor>? Contributors = null);
+    IReadOnlyList<AssessmentContributor>? Contributors = null,
+    string? ClientKey = null,
+    string? ClientName = null,
+    string? SessionId = null,
+    string? RequestId = null,
+    string? OperationId = null);
 
 public sealed class ApprovalService(
     IOptionsMonitor<MateOptions> options,
@@ -43,7 +50,8 @@ public sealed class ApprovalService(
     AuditLog audit,
     LocalNotificationService notifications,
     AgentAccessModeStore accessModes,
-    ILogger<ApprovalService> logger) : IApprovalService
+    ILogger<ApprovalService> logger,
+    AgentRequestContextAccessor? requestContextAccessor = null) : IApprovalService
 {
     private sealed class PendingState(PendingApproval approval, ActionImpactAssessment? assessment)
     {
@@ -54,6 +62,7 @@ public sealed class ApprovalService(
 
     private readonly ConcurrentDictionary<string, PendingState> _pending = new(StringComparer.Ordinal);
     private readonly AgentAccessModeStore _accessModes = accessModes;
+    private readonly AgentRequestContextAccessor _requestContext = requestContextAccessor ?? new(new HttpContextAccessor());
     private readonly ActionAnalysisService _analysis = new(
         ActionImpactAnalyzerPacks.Snapshot(),
         new LocalOpenAiCompatibleSemanticAnalyzer(clients, options, logger),
@@ -66,15 +75,17 @@ public sealed class ApprovalService(
 
     public async Task<ApprovalDecision> RequestAsync(string capability, string target, string summary, CancellationToken cancellationToken)
     {
+        var requestContext = _requestContext.Current ?? AgentRequestContext.Local(null);
         var context = new ActionAssessmentContext(capability, target, summary);
         var assessment = await _analysis.AnalyzeAsync(context, cancellationToken);
-        return await RequestCoreAsync(capability, target, summary, assessment, cancellationToken);
+        return await RequestCoreAsync(capability, target, summary, assessment, cancellationToken, requestContext);
     }
 
     public async Task<ApprovalDecision> RequestAsync(ActionAssessmentContext context, CancellationToken cancellationToken)
     {
+        var requestContext = _requestContext.Current ?? AgentRequestContext.Local(null);
         var assessment = await _analysis.AnalyzeAsync(context, cancellationToken);
-        return await RequestCoreAsync(context.Capability, context.Target, context.Summary, assessment, cancellationToken);
+        return await RequestCoreAsync(context.Capability, context.Target, context.Summary, assessment, cancellationToken, requestContext);
     }
 
     public Task<ApprovalDecision> RequestComputerUseAsync(
@@ -83,18 +94,20 @@ public sealed class ApprovalService(
         string summary,
         ComputerUseRiskAssessment assessment,
         CancellationToken cancellationToken)
-        => RequestCoreAsync(capability, target, summary, FromComputerUse(target, assessment), cancellationToken);
+        => RequestCoreAsync(capability, target, summary, FromComputerUse(target, assessment), cancellationToken, _requestContext.Current ?? AgentRequestContext.Local(null));
 
     private async Task<ApprovalDecision> RequestCoreAsync(
         string capability,
         string target,
         string summary,
         ActionImpactAssessment? assessment,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AgentRequestContext? requestContext = null)
     {
+        requestContext ??= _requestContext.Current ?? AgentRequestContext.Local(null);
         var assessmentAudit = assessment is null ? string.Empty : ":" + assessment.ToAuditSummary();
         var riskPolicy = ApprovalRiskPolicyEvaluator.Evaluate(assessment, Current.ApprovalRiskPolicy);
-        var riskPolicyAudit = $":policy={riskPolicy.Behavior.ToString().ToLowerInvariant()}";
+        var riskPolicyAudit = $":policy={riskPolicy.Behavior.ToString().ToLowerInvariant()}:client={requestContext.ClientName}:clientKey={requestContext.ClientKey}:session={requestContext.SessionId}:request={requestContext.RequestId}";
 
         // Store a bounded/redacted copy of the proposed action plus the full structured assessment.
         // Decision events remain separate for backwards-compatible audit timelines.
@@ -134,7 +147,7 @@ public sealed class ApprovalService(
             return ApprovalDecision.AllowOnce;
         }
 
-        if (riskPolicy.CanUseStoredRule && policies.IsSessionAllowed(capability, target))
+        if (riskPolicy.CanUseStoredRule && policies.IsSessionAllowed(requestContext.ClientKey, requestContext.SessionId, capability, target))
         {
             await audit.WriteAsync("approval", $"{capability}:{target}", $"allowed:session-policy{riskPolicyAudit}{assessmentAudit}", cancellationToken);
             return ApprovalDecision.AllowSession;
@@ -170,7 +183,12 @@ public sealed class ApprovalService(
             assessment?.Preview,
             riskPolicy.CanCreateBroadTrust,
             riskPolicy.CanCreateBroadTrust,
-            assessment?.Contributors);
+            assessment?.Contributors,
+            requestContext.ClientKey,
+            requestContext.ClientName,
+            requestContext.SessionId,
+            requestContext.RequestId,
+            requestContext.OperationId);
         var state = new PendingState(approval, assessment);
         if (!_pending.TryAdd(approval.Id, state)) throw new InvalidOperationException("Failed to create approval request.");
 
@@ -191,7 +209,7 @@ public sealed class ApprovalService(
         try
         {
             var decision = await state.Completion.Task.WaitAsync(timeout.Token);
-            if (decision == ApprovalDecision.AllowSession && approval.CanAllowSession) policies.AllowForSession(capability, target);
+            if (decision == ApprovalDecision.AllowSession && approval.CanAllowSession) policies.AllowForSession(requestContext.ClientKey, requestContext.SessionId, capability, target);
             if (decision == ApprovalDecision.AllowAlways && approval.CanAllowAlways) await policies.AllowAlwaysAsync(capability, target, cancellationToken);
             await audit.WriteAsync("approval", $"{capability}:{target}", $"decision:{decision.ToString().ToLowerInvariant()}{riskPolicyAudit}{assessmentAudit}", cancellationToken);
             return decision;
@@ -226,9 +244,13 @@ public sealed class ApprovalService(
             var credential = await credentials.GetAsync(relay.DeviceId, cancellationToken); if (credential is null) return;
             var client = clients.CreateClient(); client.BaseAddress = new Uri(relay.ControlPlaneUrl.TrimEnd('/') + "/");
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", credential);
-            var remoteSummary = state.Assessment is null
+            var actionSummary = state.Assessment is null
                 ? state.Approval.Summary
                 : state.Assessment.ToRemoteSummary(state.Approval.Summary);
+            var sessionLabel = state.Approval.SessionId is { Length: > 12 } sessionId
+                ? sessionId[..12]
+                : state.Approval.SessionId ?? "local-session";
+            var remoteSummary = $"AI client: {state.Approval.ClientName ?? "Local MCP client"}; Session: {sessionLabel}{Environment.NewLine}{actionSummary}";
             using var created = await client.PostAsJsonAsync(
                 $"api/agents/{Uri.EscapeDataString(relay.DeviceId)}/approvals",
                 new { state.Approval.Capability, state.Approval.Target, Summary = remoteSummary, ExpiresIn = current.ApprovalTimeoutSeconds },

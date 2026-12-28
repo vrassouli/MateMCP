@@ -19,6 +19,7 @@ builder.Services.AddSingleton<AgentRegistry>();
 builder.Services.AddSingleton<AgentActivityReporter>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentActivityReporter>());
 builder.Services.AddHostedService<AgentPresenceLeaseService>();
+builder.Services.AddHostedService<RelayRuntimeLimitsSyncService>();
 builder.Services.AddHttpClient("control-plane", client => client.BaseAddress = new Uri((builder.Configuration["Relay:ControlPlaneUrl"] ?? "https://api.matemcp.com").TrimEnd('/') + "/"));
 builder.Services.Configure<ForwardedHeadersOptions>(forwarded =>
 {
@@ -393,12 +394,12 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
         return Results.Unauthorized();
     }
     var targetAgentId = resolvedDeviceId!;
-    if (context.Request.ContentLength > options.MaxBodyBytes) return Results.StatusCode(413);
+    var operational = registry.ResolveRuntimeLimits(targetAgentId).Operational;
+    var requestBodyLimit = Math.Min(options.MaxBodyBytes, operational?.MaxMcpRequestBytes ?? options.MaxBodyBytes);
+    if (context.Request.ContentLength > requestBodyLimit) return Results.StatusCode(413);
 
-    using var requestStream = new MemoryStream();
-    await context.Request.Body.CopyToAsync(requestStream, context.RequestAborted);
-    if (requestStream.Length > options.MaxBodyBytes) return Results.StatusCode(413);
-    var requestBody = requestStream.ToArray();
+    var requestBody = await BoundedMcpBody.ReadAsync(context.Request.Body, requestBodyLimit, context.RequestAborted);
+    if (requestBody is null) return Results.StatusCode(413);
     if (!ScopeAllowsPayload(principal!, requestBody)) return Results.StatusCode(StatusCodes.Status403Forbidden);
 
     if (stableEndpoint && McpPublicEndpoint.TryGetProfileCallId(requestBody, out var profileCallId))
@@ -487,10 +488,12 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
 
     var activityOperation = McpActivityOperation.Describe(context.Request.Method, requestBody);
     var activityStarted = Stopwatch.GetTimestamp();
+    var clientIdentity = McpClientIdentity.FromPrincipal(principal!);
 
     var headers = context.Request.Headers
         .Where(h => !string.Equals(h.Key, "Authorization", StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(h.Key, "X-MateMCP-Operation-Id", StringComparison.OrdinalIgnoreCase))
+                    && !string.Equals(h.Key, "X-MateMCP-Operation-Id", StringComparison.OrdinalIgnoreCase)
+                    && !McpClientIdentity.IsReservedHeader(h.Key))
         .ToDictionary(
             h => h.Key,
             h => h.Value.Select(v => v ?? string.Empty).ToArray(),
@@ -501,7 +504,9 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
         "/mcp" + (apiKeyAuthenticated ? RelayApiKeyRequest.RemoveApiKey(context.Request.Query) : context.Request.QueryString),
         headers,
         requestBody.Length == 0 ? null : Convert.ToBase64String(requestBody),
-        operationId);
+        operationId,
+        clientIdentity.ClientKey,
+        clientIdentity.ClientName);
 
     RelayResponse response;
     try
@@ -510,7 +515,8 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
             registry,
             agent,
             request,
-            options,
+            operational?.RelayRequestTimeoutSeconds ?? options.RequestTimeoutSeconds,
+            operational?.AgentReconnectGraceSeconds ?? options.AgentReconnectGraceSeconds,
             logger,
             context.TraceIdentifier,
             targetAgentId,
@@ -547,7 +553,8 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
         : null;
     activity.Record(targetAgentId, "request", response.StatusCode >= 400 ? "failure" : "success", activityOperation,
         response.StatusCode >= 400 ? $"Agent returned HTTP {response.StatusCode}." : "Completed successfully.",
-        Stopwatch.GetElapsedTime(activityStarted).TotalMilliseconds, context.TraceIdentifier, activityProject);
+        Stopwatch.GetElapsedTime(activityStarted).TotalMilliseconds, context.TraceIdentifier, activityProject,
+        clientIdentity.ClientKey, clientIdentity.ClientName, request.SessionId);
 
     context.Response.StatusCode = response.StatusCode;
     foreach (var h in response.Headers)
@@ -578,14 +585,15 @@ static async Task<RelayResponse> SendWithRecoveryAsync(
     AgentRegistry registry,
     AgentConnection initialAgent,
     RelayRequest initialRequest,
-    RelayOptions options,
+    int requestTimeoutSeconds,
+    int reconnectGraceSeconds,
     ILogger logger,
     string requestId,
     string deviceId,
     string relayInstanceId,
     CancellationToken cancellationToken)
 {
-    var deadline = DateTimeOffset.UtcNow.AddSeconds(Math.Max(1, options.RequestTimeoutSeconds));
+    var deadline = DateTimeOffset.UtcNow.AddSeconds(Math.Max(1, requestTimeoutSeconds));
     var agent = initialAgent;
     var request = initialRequest;
 
@@ -602,7 +610,7 @@ static async Task<RelayResponse> SendWithRecoveryAsync(
         {
             var now = DateTimeOffset.UtcNow;
             var snapshot = registry.Snapshot(deviceId);
-            var reconnectUntil = snapshot.ReconnectUntil ?? now.AddSeconds(Math.Max(0, options.AgentReconnectGraceSeconds));
+            var reconnectUntil = snapshot.ReconnectUntil ?? now.AddSeconds(Math.Max(0, reconnectGraceSeconds));
             var waitUntil = deadline < reconnectUntil ? deadline : reconnectUntil;
             var wait = waitUntil - now;
 

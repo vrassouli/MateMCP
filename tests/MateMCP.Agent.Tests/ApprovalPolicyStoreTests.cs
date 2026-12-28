@@ -30,6 +30,31 @@ public sealed class ApprovalPolicyStoreTests
         Assert.False(await reloaded.IsAlwaysAllowedAsync("secret.use", "prod-ssh@cmd:abc"));
     }
 
+    [Fact]
+    public void Session_rules_are_isolated_by_oauth_client_and_logical_session()
+    {
+        var store = NewStore();
+        store.AllowForSession("chatgpt-grant", "session-1", "shell.write", "project-a");
+
+        Assert.True(store.IsSessionAllowed("chatgpt-grant", "session-1", "shell.write", "project-a"));
+        Assert.False(store.IsSessionAllowed("gemini-grant", "session-1", "shell.write", "project-a"));
+        Assert.False(store.IsSessionAllowed("chatgpt-grant", "session-2", "shell.write", "project-a"));
+        Assert.False(store.IsSessionAllowed("chatgpt-grant", "session-1", "shell.write", "project-b"));
+    }
+
+    [Fact]
+    public async Task Persistent_rules_remain_agent_wide_and_can_be_removed()
+    {
+        var path = NewPolicyPath();
+        var store = new ApprovalPolicyStore(path);
+        await store.AllowAlwaysAsync("shell.write", "project-a");
+
+        Assert.True(await store.IsAlwaysAllowedAsync("shell.write", "project-a"));
+        Assert.Equal("shell.write", Assert.Single(await store.GetAlwaysAsync()).Capability);
+
+        Assert.True(await store.RemoveAlwaysAsync("shell.write", "project-a"));
+        Assert.False(await store.IsAlwaysAllowedAsync("shell.write", "project-a"));
+    }
     private static ApprovalPolicyStore NewStore() => new(NewPolicyPath());
 
     private static string NewPolicyPath()

@@ -920,7 +920,10 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
             message = "token=TOP-SECRET; Bearer abc.def.ghi failed upstream",
             durationMs = 123.4,
             requestId = "req_activity_test",
-            project = "MateMCP"
+            project = "MateMCP",
+            clientKey = "mcp_0123456789abcdef0123456789abcdef",
+            clientName = "<script>ChatGPT</script>",
+            sessionId = "mcp-session-123456789"
         }))
             Assert.Equal(HttpStatusCode.OK, failed.StatusCode);
 
@@ -937,6 +940,13 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
             Assert.Contains("shell_exec", entry.Operation, StringComparison.Ordinal);
             Assert.Equal("failure", entry.Status);
             Assert.Equal("MateMCP", entry.Project);
+            Assert.Equal("mcp_0123456789abcdef0123456789abcdef", entry.ClientKey);
+            Assert.Equal("<script>ChatGPT</script>", entry.ClientName);
+            Assert.Equal("mcp-session-123456789", entry.SessionId);
+            var agentDeviceId = await verifyActivityDb.Agents.AsNoTracking().Where(x => x.PublicId == AgentId).Select(x => x.Id).SingleAsync();
+            var clientIdentity = await verifyActivityDb.AgentRuntimeClients.AsNoTracking().SingleAsync(x => x.AgentDeviceId == agentDeviceId && x.ClientKey == "mcp_0123456789abcdef0123456789abcdef");
+            Assert.Equal("<script>ChatGPT</script>", clientIdentity.ClientName);
+            Assert.True(clientIdentity.LastSeenAt >= clientIdentity.FirstSeenAt);
         }
 
         using var response = await _client!.GetAsync($"/devices/{AgentId}?activityType=request&activityStatus=failure&activityProject=MateMCP&q=shell_exec");
@@ -950,11 +960,19 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
         Assert.Contains("failure", html, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("123 ms", html, StringComparison.Ordinal);
         Assert.Contains("Project MateMCP", decodedHtml, StringComparison.Ordinal);
+        Assert.Contains("Client <script>ChatGPT</script>", decodedHtml, StringComparison.Ordinal);
+        Assert.Contains("Session mcp-session-", decodedHtml, StringComparison.Ordinal);
+        Assert.Contains("&lt;script&gt;ChatGPT&lt;/script&gt;", html, StringComparison.Ordinal);
         Assert.Contains("50 per page", decodedHtml, StringComparison.Ordinal);
         Assert.Contains("[redacted]", decodedHtml, StringComparison.Ordinal);
         Assert.DoesNotContain("TOP-SECRET", html, StringComparison.Ordinal);
         Assert.DoesNotContain("abc.def.ghi", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Agent connected.", html, StringComparison.Ordinal);
+        using (var clientSearch = await _client!.GetAsync($"/devices/{AgentId}?activityType=request&activityStatus=failure&activityProject=MateMCP&q=ChatGPT"))
+        {
+            Assert.Equal(HttpStatusCode.OK, clientSearch.StatusCode);
+            Assert.Contains("ChatGPT", await clientSearch.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
         Assert.Contains("Command arguments and secret values are not stored here.", html, StringComparison.Ordinal);
 
         using var foreign = await _client.GetAsync("/devices/agt_not_owned_activity");
@@ -1483,6 +1501,108 @@ public sealed class OAuthRefreshIntegrationTests : IAsyncLifetime
             x.Detail == _ownerId.ToString()));
     }
 
+    [Fact]
+    public async Task Runtime_limits_admin_page_is_admin_only_and_persists_validated_policy_changes()
+    {
+        using (var regularUserResponse = await _client!.GetAsync("/admin/limits"))
+            Assert.Equal(HttpStatusCode.Forbidden, regularUserResponse.StatusCode);
+
+        using var adminClient = await CreateLoggedInClientAsync(AdminEmail, AdminPassword);
+        using var page = await adminClient.GetAsync("/admin/limits");
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        var html = await page.Content.ReadAsStringAsync();
+        Assert.Contains("System defaults", html, StringComparison.Ordinal);
+        Assert.Contains("Agent override", html, StringComparison.Ordinal);
+        Assert.Contains("OAuth client overrides", html, StringComparison.Ordinal);
+        Assert.Contains("__RequestVerificationToken", html, StringComparison.Ordinal);
+
+        using (var missingToken = await adminClient.PostAsync("/admin/limits/system", new FormUrlEncodedContent([])))
+            Assert.Equal(HttpStatusCode.BadRequest, missingToken.StatusCode);
+
+        using var saved = await PostPortalFormAsync(adminClient, "/admin/limits/system", "/admin/limits", new Dictionary<string, string>
+        {
+            ["maxConcurrentRequests"] = "20",
+            ["maxPendingRequests"] = "96",
+            ["requestsPerMinute"] = "600",
+            ["maxShellSessions"] = "12",
+            ["maxConcurrentRequestsPerClient"] = "10",
+            ["maxPendingRequestsPerClient"] = "48",
+            ["requestsPerMinutePerClient"] = "240",
+            ["maxShellSessionsPerClient"] = "5",
+            ["shellIdleTimeoutSeconds"] = "1800",
+            ["maxMcpRequestBytes"] = "262144",
+            ["relayRequestTimeoutSeconds"] = "240",
+            ["maxCodeModeExecutions"] = "1"
+        });
+        Assert.Equal(HttpStatusCode.Redirect, saved.StatusCode);
+
+        await using var verifyScope = _factory!.Services.CreateAsyncScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var policy = await verifyDb.AgentRuntimeLimitPolicies.SingleAsync(x => x.ScopeKey == "system");
+        Assert.Equal(20, policy.MaxConcurrentRequests);
+        Assert.Equal(96, policy.MaxPendingRequests);
+        Assert.Equal(600, policy.RequestsPerMinute);
+        Assert.Equal(10, policy.MaxConcurrentRequestsPerClient);
+        Assert.Equal(1800, policy.ShellIdleTimeoutSeconds);
+        Assert.Equal(262144, policy.MaxMcpRequestBytes);
+        Assert.Equal(240, policy.RelayRequestTimeoutSeconds);
+        Assert.Equal(1, policy.MaxCodeModeExecutions);
+        var limitAudit = await verifyDb.AuditEvents.AsNoTracking()
+            .Where(x => x.EventType == "admin.runtime_limits.updated")
+            .OrderByDescending(x => x.Id).FirstAsync();
+        Assert.Contains("previous=", limitAudit.Detail, StringComparison.Ordinal);
+        Assert.Contains("new=", limitAudit.Detail, StringComparison.Ordinal);
+        Assert.Contains("\"MaxConcurrentRequests\":20", limitAudit.Detail, StringComparison.Ordinal);
+        Assert.Contains("application=pending", limitAudit.Detail, StringComparison.Ordinal);
+        Assert.True(await verifyDb.AuditEvents.AnyAsync(x =>
+            x.UserId == _adminId && x.EventType == "admin.runtime_limits.updated" && x.Detail.Contains("scope=system")));
+        Assert.DoesNotContain("CredentialHash", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("PasswordHash", html, StringComparison.Ordinal);
+
+        var agentDeviceId = await verifyDb.Agents.AsNoTracking()
+            .Where(x => x.PublicId == AgentId).Select(x => x.Id).SingleAsync();
+        const string clientKey = "mcp_uiqa_0123456789abcdef0123456789";
+        verifyDb.AgentRuntimeClients.Add(new AgentRuntimeClient
+        {
+            AgentDeviceId = agentDeviceId,
+            ClientKey = clientKey,
+            ClientName = "<script>QA Client</script>",
+            FirstSeenAt = DateTimeOffset.UtcNow,
+            LastSeenAt = DateTimeOffset.UtcNow
+        });
+        await verifyDb.SaveChangesAsync();
+
+        var clientPagePath = $"/admin/limits?agentId={Uri.EscapeDataString(AgentId)}&clientKey={Uri.EscapeDataString(clientKey)}";
+        using var clientPage = await adminClient.GetAsync(clientPagePath);
+        Assert.Equal(HttpStatusCode.OK, clientPage.StatusCode);
+        var clientHtml = await clientPage.Content.ReadAsStringAsync();
+        Assert.Contains("&lt;script&gt;QA Client&lt;/script&gt;", clientHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("<script>QA Client</script>", clientHtml, StringComparison.Ordinal);
+
+        using var clientSaved = await PostPortalFormAsync(adminClient, "/admin/limits/client", clientPagePath, new Dictionary<string, string>
+        {
+            ["agentId"] = AgentId,
+            ["clientKey"] = clientKey,
+            ["maxConcurrentRequests"] = "2",
+            ["maxPendingRequests"] = "6",
+            ["requestsPerMinute"] = "60",
+            ["maxShellSessions"] = "1"
+        });
+        Assert.Equal(HttpStatusCode.Redirect, clientSaved.StatusCode);
+
+        var clientPolicy = await verifyDb.AgentRuntimeLimitPolicies.SingleAsync(x =>
+            x.AgentDeviceId == agentDeviceId && x.ClientKey == clientKey && x.Scope == "client");
+        Assert.Equal(2, clientPolicy.MaxConcurrentRequests);
+        Assert.Equal(6, clientPolicy.MaxPendingRequests);
+        Assert.Equal(60, clientPolicy.RequestsPerMinute);
+        Assert.Equal(1, clientPolicy.MaxShellSessions);
+        Assert.True(await verifyDb.AuditEvents.AnyAsync(x =>
+            x.UserId == _adminId && x.EventType == "admin.runtime_limits.updated" && x.Detail.Contains("scope=client")));
+        using var reset = await PostPortalFormAsync(adminClient, "/admin/limits/system/reset", "/admin/limits", new Dictionary<string, string>());
+        Assert.Equal(HttpStatusCode.Redirect, reset.StatusCode);
+        Assert.False(await verifyDb.AgentRuntimeLimitPolicies.AsNoTracking().AnyAsync(x => x.ScopeKey == "system"));
+        Assert.True(await verifyDb.AgentRuntimeLimitPolicies.AsNoTracking().AnyAsync(x => x.AgentDeviceId == agentDeviceId && x.ClientKey == clientKey));
+    }
     [Fact]
     public async Task Administrative_mutations_reject_missing_antiforgery_token()
     {

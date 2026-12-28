@@ -149,7 +149,7 @@ public static class PortalDeviceEndpoints
                 (normalizedType is null || x.Category == normalizedType) &&
                 (normalizedStatus is null || x.Status == normalizedStatus) &&
                 (normalizedProject is null || string.Equals(x.Project, normalizedProject, StringComparison.OrdinalIgnoreCase)) &&
-                (search is null || x.Operation.Contains(search, StringComparison.OrdinalIgnoreCase) || x.Message.Contains(search, StringComparison.OrdinalIgnoreCase) || x.Type.Contains(search, StringComparison.OrdinalIgnoreCase)))
+                (search is null || x.Operation.Contains(search, StringComparison.OrdinalIgnoreCase) || x.Message.Contains(search, StringComparison.OrdinalIgnoreCase) || x.Type.Contains(search, StringComparison.OrdinalIgnoreCase) || (x.ClientName?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false) || (x.SessionId?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)))
                 .ToList();
             var totalFiltered = filteredEntries.Count;
             var totalPages = Math.Max(1, (totalFiltered + ActivityPageSize - 1) / ActivityPageSize);
@@ -415,6 +415,8 @@ public static class PortalDeviceEndpoints
         var details = string.IsNullOrWhiteSpace(entry.Message) ? "" : $"""<p>{PortalUi.H(entry.Message)}</p>""";
         var duration = entry.DurationMs is null ? "" : $"""<span>{PortalUi.H(FormatDuration(entry.DurationMs.Value))}</span>""";
         var requestId = string.IsNullOrWhiteSpace(entry.RequestId) ? "" : $"""<span class="activity-request-id" title="{PortalUi.H(entry.RequestId)}">req {PortalUi.H(ShortId(entry.RequestId))}</span>""";
+        var client = string.IsNullOrWhiteSpace(entry.ClientName) ? "" : $"""<span class="activity-project-meta">Client {PortalUi.H(entry.ClientName)}</span>""";
+        var session = string.IsNullOrWhiteSpace(entry.SessionId) ? "" : $"""<span class="activity-project-meta">Session {PortalUi.H(ShortId(entry.SessionId))}</span>""";
         var project = string.IsNullOrWhiteSpace(entry.Project) ? "" : $"""<span class="activity-project-meta">Project {PortalUi.H(entry.Project)}</span>""";
         return $"""
             <article class="activity-row activity-{PortalUi.H(entry.Level)}">
@@ -422,7 +424,7 @@ public static class PortalDeviceEndpoints
               <div class="activity-body">
                 <div class="activity-title"><strong>{PortalUi.H(entry.Operation)}</strong>{PortalUi.StatusBadge(entry.Status)}</div>
                 {details}
-                <div class="activity-meta"><time datetime="{entry.CreatedAt:O}" title="{PortalUi.H(entry.CreatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'"))}">{PortalUi.H(FormatLastSeen(entry.CreatedAt))}</time><span>{PortalUi.H(entry.Category)}</span>{project}{duration}{requestId}</div>
+                <div class="activity-meta"><time datetime="{entry.CreatedAt:O}" title="{PortalUi.H(entry.CreatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'"))}">{PortalUi.H(FormatLastSeen(entry.CreatedAt))}</time><span>{PortalUi.H(entry.Category)}</span>{client}{session}{project}{duration}{requestId}</div>
               </div>
             </article>
             """;

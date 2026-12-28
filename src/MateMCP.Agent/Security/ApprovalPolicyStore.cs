@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace MateMCP.Agent.Security;
@@ -19,11 +21,17 @@ public sealed class ApprovalPolicyStore
         _path = path;
     }
 
-    public bool IsSessionAllowed(string capability, string target) => _session.ContainsKey(Key(capability, target));
+    public bool IsSessionAllowed(string capability, string target)
+        => IsSessionAllowed("local", "local-session", capability, target);
 
-    public void AllowForSession(string capability, string target) =>
-        _session[Key(capability, target)] = new ApprovalPolicy(capability, target, DateTimeOffset.UtcNow);
+    public bool IsSessionAllowed(string clientKey, string sessionId, string capability, string target)
+        => _session.ContainsKey(Key(clientKey, sessionId, capability, target));
 
+    public void AllowForSession(string capability, string target)
+        => AllowForSession("local", "local-session", capability, target);
+
+    public void AllowForSession(string clientKey, string sessionId, string capability, string target)
+        => _session[Key(clientKey, sessionId, capability, target)] = new ApprovalPolicy(capability, target, DateTimeOffset.UtcNow);
     public async Task<bool> IsAlwaysAllowedAsync(string capability, string target, CancellationToken cancellationToken = default)
     {
         var policies = await ReadAsync(cancellationToken);
@@ -83,7 +91,11 @@ public sealed class ApprovalPolicyStore
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
-    private static string Key(string capability, string target) => capability + "\n" + target;
+    private static string Key(string clientKey, string sessionId, string capability, string target)
+    {
+        var material = JsonSerializer.Serialize(new[] { clientKey, sessionId, capability, target });
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material)));
+    }
     private static bool Matches(ApprovalPolicy policy, string capability, string target) =>
         string.Equals(policy.Capability, capability, StringComparison.Ordinal) && string.Equals(policy.Target, target, StringComparison.Ordinal);
 }

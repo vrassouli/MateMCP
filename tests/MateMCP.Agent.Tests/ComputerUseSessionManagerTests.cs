@@ -1,10 +1,49 @@
 using System.Text.Json;
 using MateMCP.Agent.Desktop;
+using MateMCP.Agent.Context;
+using MateMCP.Agent.Configuration;
 
 namespace MateMCP.Agent.Tests;
 
 public sealed class ComputerUseSessionManagerTests
 {
+    [Fact]
+    public void Active_operation_prevents_expiration_and_new_leases_use_updated_duration()
+    {
+        using var temp = new TempComputerUseDirectory();
+        var clock = new TestClock();
+        var manager = new ComputerUseSessionManager(temp.Path, clock);
+        var provider = new AgentRuntimeLimitsProvider();
+        manager.ConfigureRuntimeLimits(provider);
+        provider.Apply(new AgentRuntimeLimitsSnapshot(1, new(16, 64, 300, 8), new(8, 32, 120, 4), new(),
+            new AgentOperationalLimits(InteractiveLeaseIdleSeconds: 60)));
+        var a = new AgentRequestContext("client-a", "A", "session-a", "request-a", "op-a", true);
+        var b = new AgentRequestContext("client-b", "B", "session-b", "request-b", "op-b", true);
+
+        using (manager.BeginRequestScope())
+        {
+            manager.EnsureAvailable(a);
+            clock.Advance(TimeSpan.FromSeconds(120));
+            Assert.Throws<InvalidOperationException>(() => manager.EnsureAvailable(b));
+            provider.Apply(new AgentRuntimeLimitsSnapshot(2, new(16, 64, 300, 8), new(8, 32, 120, 4), new(),
+                new AgentOperationalLimits(InteractiveLeaseIdleSeconds: 180)));
+        }
+
+        clock.Advance(TimeSpan.FromSeconds(61));
+        manager.EnsureAvailable(b);
+        clock.Advance(TimeSpan.FromSeconds(61));
+        Assert.Throws<InvalidOperationException>(() => manager.EnsureAvailable(a));
+        clock.Advance(TimeSpan.FromSeconds(120));
+        manager.EnsureAvailable(a);
+    }
+
+    private sealed class TestClock : TimeProvider
+    {
+        private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan duration) => _now += duration;
+    }
+
     [Fact]
     public void Touch_starts_a_visible_session_and_persists_status()
     {
@@ -29,7 +68,9 @@ public sealed class ComputerUseSessionManagerTests
     {
         using var temp = new TempComputerUseDirectory();
         var manager = temp.CreateManager();
-        manager.Touch("input", "Activate private window title");
+        var owner = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "session-private-123", "request-1", "operation-1", true);
+        using (AgentRequestContextAccessor.PushAmbient(owner))
+            manager.Touch("input", "Activate private window title");
 
         var json = File.ReadAllText(Path.Combine(temp.Path, ComputerUseSessionManager.IndicatorFileName));
         using var document = JsonDocument.Parse(json);
@@ -38,6 +79,9 @@ public sealed class ComputerUseSessionManagerTests
         Assert.False(document.RootElement.TryGetProperty("target", out _));
         Assert.False(document.RootElement.TryGetProperty("revokeReason", out _));
         Assert.Equal("input", document.RootElement.GetProperty("mode").GetString());
+        Assert.Equal("ChatGPT", document.RootElement.GetProperty("ownerClientName").GetString());
+        Assert.False(document.RootElement.TryGetProperty("ownerSessionId", out _));
+        Assert.False(document.RootElement.TryGetProperty("ownerClientKey", out _));
     }
 
     [Fact]
@@ -135,6 +179,42 @@ public sealed class ComputerUseSessionManagerTests
         Assert.True(status.Target!.Length <= 161);
     }
 
+    [Fact]
+    public void Exclusive_lease_is_scoped_to_oauth_client_and_session_and_can_be_released()
+    {
+        using var temp = new TempComputerUseDirectory();
+        var manager = temp.CreateManager();
+        var chatGpt = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "chat-session-1", "request-1", "operation-1", true);
+        var chatGptSecondSession = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "chat-session-2", "request-2", "operation-2", true);
+        var gemini = new AgentRequestContext("mcp_gemini", "Gemini", "gemini-session-1", "request-3", "operation-3", true);
+
+        using (AgentRequestContextAccessor.PushAmbient(chatGpt))
+        {
+            manager.EnsureAvailable();
+            var status = manager.Touch("browser-navigation", "https://example.com");
+            Assert.Equal("ChatGPT", status.OwnerClientName);
+        }
+
+        using (AgentRequestContextAccessor.PushAmbient(chatGptSecondSession))
+            Assert.Throws<InvalidOperationException>(() => manager.EnsureAvailable());
+
+        using (AgentRequestContextAccessor.PushAmbient(gemini))
+        {
+            var conflict = Assert.Throws<InvalidOperationException>(() => manager.EnsureAvailable());
+            Assert.Contains("ChatGPT", conflict.Message, StringComparison.Ordinal);
+            Assert.Throws<UnauthorizedAccessException>(() => manager.Release());
+        }
+
+        using (AgentRequestContextAccessor.PushAmbient(chatGpt))
+            manager.Release();
+
+        using (AgentRequestContextAccessor.PushAmbient(gemini))
+        {
+            manager.EnsureAvailable();
+            var status = manager.Touch("desktop-input", "left click");
+            Assert.Equal("Gemini", status.OwnerClientName);
+        }
+    }
     private sealed class TempComputerUseDirectory : IDisposable
     {
         public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "matemcp-computer-use-tests", Guid.NewGuid().ToString("n"));

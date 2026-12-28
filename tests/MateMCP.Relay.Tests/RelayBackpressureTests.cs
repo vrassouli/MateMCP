@@ -43,6 +43,45 @@ public sealed class RelayBackpressureTests
     }
 
     [Fact]
+    public async Task Client_pending_limit_isolated_and_can_be_updated_without_affecting_other_clients()
+    {
+        using var socket = new CountingWebSocket();
+        using var connection = new AgentConnection(
+            "device", socket, "connection",
+            maxPendingRequests: 3,
+            maxPendingRequestsPerClient: 2,
+            clientPendingLimits: new Dictionary<string, int>(StringComparer.Ordinal) { ["chatgpt-grant"] = 1 });
+
+        var chatFirst = connection.SendAsync(Request("chat-first", "chatgpt-grant"), TimeSpan.FromSeconds(2), CancellationToken.None);
+        await socket.WaitForSendAsync();
+
+        var chatBusy = await connection.SendAsync(Request("chat-second", "chatgpt-grant"), TimeSpan.FromSeconds(2), CancellationToken.None);
+        Assert.Equal(429, chatBusy.StatusCode);
+        Assert.Equal("client_busy", chatBusy.Error);
+        Assert.Equal("client_busy", chatBusy.Headers["X-MateMCP-Backpressure"].Single());
+        Assert.Equal("1", chatBusy.Headers["X-MateMCP-Client-Capacity"].Single());
+        Assert.Equal(1, connection.PendingRequestCount);
+
+        var geminiFirst = connection.SendAsync(Request("gemini-first", "gemini-grant"), TimeSpan.FromSeconds(2), CancellationToken.None);
+        await socket.WaitForSendAsync();
+        Assert.Equal(2, connection.PendingRequestCount);
+
+        connection.UpdateLimits(3, 2, new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["chatgpt-grant"] = 1,
+            ["gemini-grant"] = 1
+        });
+
+        var geminiBusy = await connection.SendAsync(Request("gemini-second", "gemini-grant"), TimeSpan.FromSeconds(2), CancellationToken.None);
+        Assert.Equal(429, geminiBusy.StatusCode);
+        Assert.Equal("client_busy", geminiBusy.Error);
+
+        Assert.True(connection.Complete(Response("chat-first")));
+        Assert.True(connection.Complete(Response("gemini-first")));
+        await Task.WhenAll(chatFirst, geminiFirst);
+        Assert.Equal(0, connection.PendingRequestCount);
+    }
+    [Fact]
     public async Task Cancellation_reclaims_admission_capacity()
     {
         using var socket = new CountingWebSocket();
@@ -140,12 +179,11 @@ public sealed class RelayBackpressureTests
         }
     }
 
-    private static RelayRequest Request(string id)
+    private static RelayRequest Request(string id, string? clientKey = null)
         => new(id, "POST", "/mcp", new Dictionary<string, string[]>
         {
             ["Mcp-Session-Id"] = [$"session-{id}"]
-        }, null, $"operation-{id}");
-
+        }, null, $"operation-{id}", clientKey, clientKey);
     private static RelayResponse Response(string id) => new(id, 200, new(), null, null);
 
     private static string DecodeBody(RelayResponse response)

@@ -23,15 +23,16 @@ public sealed class BrowserRuntimeIntegrationTests
 
         await using var server = new LoopbackPageServer();
         await using var browser = new BrowserAutomationService();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
-        var opened = await browser.OpenAsync(server.Url, channel);
+        var opened = await browser.OpenAsync(server.Url, channel, timeout.Token);
         Assert.True(opened.Active);
 
-        var snapshot = await browser.SnapshotAsync();
+        var snapshot = await browser.SnapshotAsync(cancellationToken: timeout.Token);
         Assert.Equal(server.Url, snapshot.Url);
 
-        await browser.CloseAsync();
-        Assert.False((await browser.GetStatusAsync()).Active);
+        await browser.CloseAsync(timeout.Token);
+        Assert.False((await browser.GetStatusAsync(timeout.Token)).Active);
 
         var leftoverProfiles = Directory.GetDirectories(profileRoot)
             .Where(path => !profilesBefore.Contains(path))
@@ -39,6 +40,63 @@ public sealed class BrowserRuntimeIntegrationTests
         Assert.Empty(leftoverProfiles);
     }
 
+    [Fact]
+    public async Task Dedicated_browser_disposal_is_idempotent_and_bounded()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("MATEMCP_BROWSER_INTEGRATION"), "1", StringComparison.Ordinal))
+            return;
+
+        var channel = Environment.GetEnvironmentVariable("MATEMCP_BROWSER_CHANNEL") ??
+            (OperatingSystem.IsWindows() ? "msedge" : "chrome");
+        await using var server = new LoopbackPageServer();
+        var browser = new BrowserAutomationService();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        var opened = await browser.OpenAsync(server.Url, channel, timeout.Token);
+        Assert.True(opened.Active);
+
+        await browser.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+        await browser.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Dedicated_browser_disposal_aborts_a_stalled_operation_within_bound()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("MATEMCP_BROWSER_INTEGRATION"), "1", StringComparison.Ordinal))
+            return;
+
+        var channel = Environment.GetEnvironmentVariable("MATEMCP_BROWSER_CHANNEL") ??
+            (OperatingSystem.IsWindows() ? "msedge" : "chrome");
+        await using var server = new LoopbackPageServer();
+        var browser = new BrowserAutomationService();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        try
+        {
+            var opened = await browser.OpenAsync(server.Url, channel, timeout.Token);
+            Assert.True(opened.Active);
+
+            Task stalledOperation = browser.ClickAsync(
+                new BrowserSelector(Role: "button", Name: "Hang"),
+                CancellationToken.None);
+            await Task.Delay(250);
+            if (stalledOperation.IsCompleted)
+            {
+                stalledOperation = browser.SnapshotAsync(cancellationToken: CancellationToken.None);
+                await Task.Delay(250);
+            }
+            Assert.False(stalledOperation.IsCompleted, "The test page did not stall a browser operation.");
+
+            await browser.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+            var completed = await Task.WhenAny(stalledOperation, Task.Delay(TimeSpan.FromSeconds(5)));
+            Assert.Same(stalledOperation, completed);
+            try { await stalledOperation; } catch { }
+        }
+        finally
+        {
+            await browser.DisposeAsync();
+        }
+    }
     [Fact]
     public async Task Dedicated_browser_executes_real_semantic_flow()
     {
@@ -54,23 +112,29 @@ public sealed class BrowserRuntimeIntegrationTests
         var profilesBefore = Directory.GetDirectories(profileRoot)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var lastStep = "starting";
-        var flow = RunFlowAsync();
-        var completed = await Task.WhenAny(flow, Task.Delay(TimeSpan.FromSeconds(60)));
-        if (completed != flow)
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var flow = RunFlowAsync(timeout.Token);
+        try
+        {
+            await flow.WaitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            try { await flow.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
             throw new TimeoutException($"Browser runtime integration timed out after step '{lastStep}'.");
-        await flow;
+        }
 
-        async Task RunFlowAsync()
+        async Task RunFlowAsync(CancellationToken cancellationToken)
         {
             await using var browser = new BrowserAutomationService();
 
             Mark("open");
-            var opened = await browser.OpenAsync(server.Url, channel);
+            var opened = await browser.OpenAsync(server.Url, channel, cancellationToken);
             Assert.True(opened.Active);
             Assert.Equal(channel, opened.Channel);
 
             Mark("initial snapshot");
-            var initial = await browser.SnapshotAsync();
+            var initial = await browser.SnapshotAsync(cancellationToken: cancellationToken);
             Assert.Equal(server.Url, initial.Url);
             Assert.Contains(initial.Elements, element => element.Role == "textbox" && element.Name == "Name");
             Assert.Contains(initial.Elements, element => element.Role == "combobox" && element.Name == "Country");
@@ -82,72 +146,72 @@ public sealed class BrowserRuntimeIntegrationTests
             BrowserDiagnostics diagnostics = new([], false);
             for (var attempt = 0; attempt < 20; attempt++)
             {
-                diagnostics = await browser.GetDiagnosticsAsync(100, includeInfo: true, clear: false);
+                diagnostics = await browser.GetDiagnosticsAsync(100, includeInfo: true, clear: false, cancellationToken: cancellationToken);
                 var hasConsole = diagnostics.Entries.Any(entry => entry.Text.Contains("MateMCP diagnostic error", StringComparison.Ordinal));
                 var hasException = diagnostics.Entries.Any(entry => entry.Text.Contains("MateMCP page exception", StringComparison.Ordinal));
                 if (hasConsole && hasException) break;
-                await Task.Delay(100);
+                await Task.Delay(100, cancellationToken);
             }
             Assert.Contains(diagnostics.Entries, entry => entry.Text.Contains("MateMCP diagnostic error", StringComparison.Ordinal));
             Assert.Contains(diagnostics.Entries, entry => entry.Text.Contains("MateMCP page exception", StringComparison.Ordinal));
-            _ = await browser.GetDiagnosticsAsync(100, includeInfo: true, clear: true);
+            _ = await browser.GetDiagnosticsAsync(100, includeInfo: true, clear: true, cancellationToken: cancellationToken);
 
             Mark("fill");
-            var filled = await browser.FillAsync(new BrowserSelector(Role: "textbox", Name: "Name"), "MateMCP");
+            var filled = await browser.FillAsync(new BrowserSelector(Role: "textbox", Name: "Name"), "MateMCP", cancellationToken);
             Assert.True(filled.Ok);
 
             Mark("select");
-            var selected = await browser.FillAsync(new BrowserSelector(Role: "combobox", Name: "Country"), "ir");
+            var selected = await browser.FillAsync(new BrowserSelector(Role: "combobox", Name: "Country"), "ir", cancellationToken);
             Assert.True(selected.Ok);
 
             Mark("snapshot after fill/select");
-            var afterFill = await browser.SnapshotAsync();
+            var afterFill = await browser.SnapshotAsync(cancellationToken: cancellationToken);
             Assert.Contains(afterFill.Elements, element =>
                 element.Role == "textbox" && element.Name == "Name" && element.Value == "MateMCP");
             Assert.Contains(afterFill.Elements, element =>
                 element.Role == "combobox" && element.Name == "Country" && element.Value == "ir");
 
             Mark("check");
-            var checkedResult = await browser.CheckAsync(new BrowserSelector(Role: "checkbox", Name: "Enabled"), true);
+            var checkedResult = await browser.CheckAsync(new BrowserSelector(Role: "checkbox", Name: "Enabled"), true, cancellationToken);
             Assert.True(checkedResult.Ok);
             Assert.True(checkedResult.Checked);
-            var afterCheck = await browser.SnapshotAsync();
+            var afterCheck = await browser.SnapshotAsync(cancellationToken: cancellationToken);
             Assert.Contains(afterCheck.Elements, element => element.Role == "checkbox" && element.Name == "Enabled" && element.Checked == true);
-            var uncheckedResult = await browser.CheckAsync(new BrowserSelector(Role: "checkbox", Name: "Enabled"), false);
+            var uncheckedResult = await browser.CheckAsync(new BrowserSelector(Role: "checkbox", Name: "Enabled"), false, cancellationToken);
             Assert.False(uncheckedResult.Checked);
 
             Mark("keyboard shortcut");
-            await browser.ClickAsync(new BrowserSelector(Role: "textbox", Name: "Name"));
-            await browser.PressAsync("A", [OperatingSystem.IsMacOS() ? "META" : "CTRL"]);
-            await browser.PressAsync("X");
-            var afterPress = await browser.SnapshotAsync();
+            await browser.ClickAsync(new BrowserSelector(Role: "textbox", Name: "Name"), cancellationToken);
+            await browser.PressAsync("A", [OperatingSystem.IsMacOS() ? "META" : "CTRL"], cancellationToken);
+            await browser.PressAsync("X", cancellationToken: cancellationToken);
+            var afterPress = await browser.SnapshotAsync(cancellationToken: cancellationToken);
             var pressedText = afterPress.Elements.FirstOrDefault(element => element.Role == "textbox" && element.Name == "Name")?.Value;
             Console.WriteLine($"[MateMCP browser integration] textbox after shortcut: '{pressedText}'");
             Assert.Contains(afterPress.Elements, element =>
                 element.Role == "textbox" && element.Name == "Name" && string.Equals(element.Value, "x", StringComparison.OrdinalIgnoreCase));
 
             Mark("click");
-            var clicked = await browser.ClickAsync(new BrowserSelector(Role: "button", Name: "Increment"));
+            var clicked = await browser.ClickAsync(new BrowserSelector(Role: "button", Name: "Increment"), cancellationToken);
             Assert.True(clicked.Ok);
 
             Mark("snapshot after click");
-            var afterClick = await browser.SnapshotAsync();
+            var afterClick = await browser.SnapshotAsync(cancellationToken: cancellationToken);
             Assert.Contains(afterClick.Elements, element => element.Role == "heading" && element.Name == "Count 1");
 
             Mark("viewport");
-            var resized = await browser.SetViewportAsync(840, 620, 1);
+            var resized = await browser.SetViewportAsync(840, 620, 1, cancellationToken);
             Assert.Equal(840, resized.Viewport?.Width);
             Assert.Equal(620, resized.Viewport?.Height);
 
             Mark("screenshot");
-            var screenshot = await browser.ScreenshotAsync();
+            var screenshot = await browser.ScreenshotAsync(cancellationToken: cancellationToken);
             Assert.Equal("image/png", screenshot.MimeType);
             Assert.True(screenshot.Bytes.Length > 8);
             Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, screenshot.Bytes[..4]);
 
             Mark("visual QA before/after");
             var visual = new BrowserVisualQaService(browser);
-            var visualBefore = await visual.CaptureAsync(new VisualCaptureOptions(Preset: "mobile", SettleMs: 50));
+            var visualBefore = await visual.CaptureAsync(new VisualCaptureOptions(Preset: "mobile", SettleMs: 50), cancellationToken);
             Assert.Equal(390, visualBefore.Metadata.Viewport.Width);
             Assert.Equal(844, visualBefore.Metadata.Viewport.Height);
             Assert.Equal(390, visualBefore.Metadata.ImageWidth);
@@ -156,8 +220,8 @@ public sealed class BrowserRuntimeIntegrationTests
             Assert.True(identical.Comparable);
             Assert.Equal(0, identical.ChangedPixels);
 
-            await browser.ClickAsync(new BrowserSelector(Role: "button", Name: "Increment"));
-            var visualAfter = await visual.CaptureAsync(new VisualCaptureOptions(Preset: "mobile", SettleMs: 50));
+            await browser.ClickAsync(new BrowserSelector(Role: "button", Name: "Increment"), cancellationToken);
+            var visualAfter = await visual.CaptureAsync(new VisualCaptureOptions(Preset: "mobile", SettleMs: 50), cancellationToken);
             var visualDiff = visual.Compare(visualBefore.Metadata.Id, visualAfter.Metadata.Id, tolerance: 8);
             Assert.True(visualDiff.Comparable);
             Assert.False(visualDiff.SizeMismatch);
@@ -167,18 +231,18 @@ public sealed class BrowserRuntimeIntegrationTests
 
             Mark("history navigation");
             var secondUrl = server.Url + "second";
-            var second = await browser.OpenAsync(secondUrl, channel);
+            var second = await browser.OpenAsync(secondUrl, channel, cancellationToken);
             Assert.Equal(secondUrl, second.Url);
-            var back = await browser.BackAsync();
+            var back = await browser.BackAsync(cancellationToken);
             Assert.Equal(server.Url, back.Url);
-            var forward = await browser.ForwardAsync();
+            var forward = await browser.ForwardAsync(cancellationToken);
             Assert.Equal(secondUrl, forward.Url);
 
             Mark("close");
-            await browser.CloseAsync();
+            await browser.CloseAsync(cancellationToken);
 
             Mark("status after close");
-            var closed = await browser.GetStatusAsync();
+            var closed = await browser.GetStatusAsync(cancellationToken);
             Assert.False(closed.Active);
 
             var leftoverProfiles = Directory.GetDirectories(profileRoot)
@@ -213,6 +277,7 @@ public sealed class BrowserRuntimeIntegrationTests
   <label for="enabled">Enabled</label>
   <input id="enabled" type="checkbox">
   <button aria-label="Increment" onclick="const h=document.getElementById('count');const n=Number(h.dataset.count)+1;h.dataset.count=String(n);h.textContent='Count '+n;">Increment</button>
+  <button aria-label="Hang" onclick="while(true){}">Hang</button>
   <h1 id="count" data-count="0">Count 0</h1>
 </body>
 </html>

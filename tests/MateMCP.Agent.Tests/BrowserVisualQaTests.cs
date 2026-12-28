@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using MateMCP.Agent.Browser;
+using MateMCP.Agent.Context;
 
 namespace MateMCP.Agent.Tests;
 
@@ -28,6 +29,17 @@ public sealed class BrowserVisualQaTests
         Assert.Throws<ArgumentException>(() => BrowserVisualQaService.ResolveViewport("mobile", 390, 844, 1));
     }
 
+    [Fact]
+    public void Visual_captures_are_owned_by_the_client_grant_and_logical_session()
+    {
+        var owner = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "chat-session-1", "request-1", "operation-1", true);
+        var otherGrant = new AgentRequestContext("mcp_gemini", "Gemini", "chat-session-1", "request-2", "operation-2", true);
+        var otherSession = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "chat-session-2", "request-3", "operation-3", true);
+
+        Assert.True(BrowserVisualQaService.IsOwner(owner.ClientKey, owner.SessionId, owner));
+        Assert.False(BrowserVisualQaService.IsOwner(owner.ClientKey, owner.SessionId, otherGrant));
+        Assert.False(BrowserVisualQaService.IsOwner(owner.ClientKey, owner.SessionId, otherSession));
+    }
     [Fact]
     public void Compare_is_deterministic_and_reports_changed_region()
     {

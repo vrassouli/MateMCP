@@ -84,6 +84,7 @@ public sealed class BrowserAutomationService : IAsyncDisposable
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private int _disposed;
     private Process? _process;
     private CdpClient? _browserCdp;
     private CdpClient? _cdp;
@@ -711,9 +712,9 @@ public sealed class BrowserAutomationService : IAsyncDisposable
         if (!keyDown || !modifiers.Any(value => value is "CTRL" or "META")) return [];
         return key switch
         {
-            "A" => ["SelectAll"],
-            "Z" when modifiers.Contains("SHIFT") => ["Redo"],
-            "Z" => ["Undo"],
+            "A" => ["selectAll"],
+            "Z" when modifiers.Contains("SHIFT") => ["redo"],
+            "Z" => ["undo"],
             _ => []
         };
     }
@@ -1173,7 +1174,43 @@ JSON.stringify((() => {
 
     public async ValueTask DisposeAsync()
     {
-        await _gate.WaitAsync();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        var acquired = await _gate.WaitAsync(TimeSpan.FromSeconds(5));
+        if (!acquired)
+        {
+            _cdp?.Abort();
+            _browserCdp?.Abort();
+            try { if (_process is { HasExited: false }) _process.Kill(entireProcessTree: true); } catch { }
+            acquired = await _gate.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        if (!acquired)
+        {
+            var cdp = _cdp;
+            _cdp = null;
+            cdp?.Abort();
+            if (cdp is not null)
+                try { await cdp.DisposeAsync(); } catch { }
+
+            var browserCdp = _browserCdp;
+            _browserCdp = null;
+            browserCdp?.Abort();
+            if (browserCdp is not null)
+                try { await browserCdp.DisposeAsync(); } catch { }
+
+            try { if (_process is { HasExited: false }) _process.Kill(entireProcessTree: true); } catch { }
+            _process?.Dispose();
+            _process = null;
+            if (_profileDirectory is { } profile)
+                await TryDeleteDirectoryAsync(profile);
+            _profileDirectory = null;
+            _channel = null;
+            _viewport = null;
+            return;
+        }
+
         try { await CloseCoreAsync(); }
         finally
         {
@@ -1195,13 +1232,29 @@ JSON.stringify((() => {
         private readonly CancellationTokenSource _lifetime = new();
         private Task? _receiveTask;
         private int _nextId;
+        private int _disposed;
 
         public static async Task<CdpClient> ConnectAsync(Uri endpoint, CancellationToken cancellationToken)
         {
             var client = new CdpClient();
-            await client._socket.ConnectAsync(endpoint, cancellationToken);
-            client._receiveTask = client.ReceiveLoopAsync();
-            return client;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            try
+            {
+                await client._socket.ConnectAsync(endpoint, timeout.Token);
+                client._receiveTask = client.ReceiveLoopAsync();
+                return client;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                await client.DisposeAsync();
+                throw new TimeoutException("Connecting to the browser DevTools endpoint timed out after 15 seconds.");
+            }
+            catch
+            {
+                await client.DisposeAsync();
+                throw;
+            }
         }
 
         public async Task<JsonElement> SendAsync(string method, object parameters, CancellationToken cancellationToken)
@@ -1210,11 +1263,17 @@ JSON.stringify((() => {
             var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
             if (!_pending.TryAdd(id, tcs))
                 throw new InvalidOperationException("Could not allocate a CDP request id.");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
             try
             {
                 var payload = JsonSerializer.SerializeToUtf8Bytes(new { id, method, @params = parameters }, Json);
-                await _socket.SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Text, true, cancellationToken);
-                return await tcs.Task.WaitAsync(cancellationToken);
+                await _socket.SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Text, true, timeout.Token);
+                return await tcs.Task.WaitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !_lifetime.IsCancellationRequested)
+            {
+                throw new TimeoutException($"CDP command '{method}' did not respond within 20 seconds.");
             }
             finally { _pending.TryRemove(id, out _); }
         }
@@ -1285,24 +1344,56 @@ JSON.stringify((() => {
             {
                 foreach (var pending in _pending.Values) pending.TrySetException(ex);
             }
+            finally
+            {
+                var closed = new WebSocketException("The browser DevTools connection was closed.");
+                foreach (var pending in _pending.Values) pending.TrySetException(closed);
+            }
         }
 
+        public void Abort()
+        {
+            try { _lifetime.Cancel(); } catch (ObjectDisposedException) { }
+            try { _socket.Abort(); } catch { }
+        }
         public async ValueTask DisposeAsync()
         {
-            _lifetime.Cancel();
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
             try
             {
                 if (_socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
-                    await _socket.CloseAsync(
+                {
+                    using var closeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await _socket.CloseOutputAsync(
                         WebSocketCloseStatus.NormalClosure,
                         "MateMCP browser session closed",
-                        CancellationToken.None);
+                        closeTimeout.Token);
+                }
             }
-            catch { }
+            catch
+            {
+                try { _socket.Abort(); } catch { }
+            }
+
+            _lifetime.Cancel();
             if (_receiveTask is not null)
             {
-                try { await _receiveTask; } catch { }
+                try
+                {
+                    await _receiveTask.WaitAsync(TimeSpan.FromSeconds(2));
+                }
+                catch
+                {
+                    try { _socket.Abort(); } catch { }
+                    try { await _receiveTask.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
+                }
             }
+
+            var disposed = new ObjectDisposedException(nameof(CdpClient));
+            foreach (var pending in _pending.Values)
+                pending.TrySetException(disposed);
+
             _socket.Dispose();
             _lifetime.Dispose();
         }

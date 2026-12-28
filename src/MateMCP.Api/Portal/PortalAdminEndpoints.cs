@@ -52,7 +52,7 @@ public static class PortalAdminEndpoints
                     "Administration",
                     "Users",
                     "Manage account access and inspect enrolled devices. Administrative actions are enforced server-side.",
-                    """<a class="button button-ghost" href="/dashboard">Back to control plane</a>""")}
+                    """<a class="button button-ghost" href="/admin/limits">Runtime limits</a><a class="button button-ghost" href="/dashboard">Back to control plane</a>""")}
                 {noticeMarkup}
                 <section class="admin-overview" aria-label="Administration summary">
                   <div><strong>{totalUsers}</strong><span>Total users</span></div>

@@ -17,6 +17,14 @@ public sealed class DesktopSemanticTools(
     ICredentialStore secrets,
     CredentialInjectionRateLimiter injectionRateLimiter)
 {
+    [McpServerTool(Name = "computer_use_release", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Explicitly releases this AI client's exclusive browser/Computer Use lease so another connected AI client can take control. The browser and desktop state are not closed.")]
+    public ComputerUseStatus ReleaseComputerUse()
+    {
+        try { return _computerUse.Release(); }
+        catch (UnauthorizedAccessException ex) { throw new McpException(ex.Message); }
+    }
+
     private readonly SemanticUiService _semantic = new();
     private readonly MacSemanticUiActionService _macSemantic = new();
     private readonly ComputerUseSessionManager _computerUse = ComputerUseSessionManager.Shared;

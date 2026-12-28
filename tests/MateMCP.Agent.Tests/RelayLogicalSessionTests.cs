@@ -26,7 +26,7 @@ public sealed class RelayLogicalSessionTests
     }
 
     [Fact]
-    public async Task Same_operation_id_cannot_cross_logical_sessions()
+    public async Task Same_operation_id_is_scoped_to_logical_session()
     {
         var registry = new RelayOperationRegistry(
             NullLogger<RelayOperationRegistry>.Instance,
@@ -34,20 +34,31 @@ public sealed class RelayLogicalSessionTests
             TimeSpan.FromMinutes(5),
             () => DateTimeOffset.UtcNow);
 
+        var executions = 0;
         var first = Request("r1", "shared-operation", "session-a");
         await registry.ExecuteAsync(
             first,
-            _ => Task.FromResult(new RelayResponse("r1", 200, new(), null, null)),
+            _ =>
+            {
+                Interlocked.Increment(ref executions);
+                return Task.FromResult(new RelayResponse("r1", 200, new(), null, null));
+            },
             CancellationToken.None,
             CancellationToken.None);
 
         var second = Request("r2", "shared-operation", "session-b");
-        await Assert.ThrowsAsync<RelayOperationConflictException>(() =>
-            registry.ExecuteAsync(
-                second,
-                _ => Task.FromResult(new RelayResponse("r2", 200, new(), null, null)),
-                CancellationToken.None,
-                CancellationToken.None));
+        await registry.ExecuteAsync(
+            second,
+            _ =>
+            {
+                Interlocked.Increment(ref executions);
+                return Task.FromResult(new RelayResponse("r2", 200, new(), null, null));
+            },
+            CancellationToken.None,
+            CancellationToken.None);
+
+        Assert.Equal(2, executions);
+        Assert.Equal(2, registry.Count);
     }
 
     [Fact]
@@ -68,5 +79,7 @@ public sealed class RelayLogicalSessionTests
             "/mcp",
             new() { ["Mcp-Session-Id"] = [sessionId] },
             Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("same-payload")),
-            operationId);
+            operationId,
+            "client-a",
+            "Test client");
 }

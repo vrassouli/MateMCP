@@ -1,4 +1,4 @@
-﻿using MateMCP.Agent.Tools;
+using MateMCP.Agent.Tools;
 using MateMCP.Relay;
 
 namespace MateMCP.Relay.Tests;
@@ -14,6 +14,7 @@ public sealed class McpScopePolicyTests
     [InlineData("ui_fill_secret")]
     [InlineData("browser_fill_secret")]
     [InlineData("shell_session_close")]
+    [InlineData("computer_use_release")]
     [InlineData("mouse_click")]
     [InlineData("keyboard_type")]
     [InlineData("window_focus")]

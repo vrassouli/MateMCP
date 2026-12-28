@@ -1,6 +1,7 @@
 using System.Text.Json;
 using MateMCP.Agent.Audit;
 using MateMCP.Agent.Configuration;
+using MateMCP.Agent.Context;
 using MateMCP.Agent.Projects;
 using MateMCP.Agent.Security;
 using MateMCP.Agent.Tools;
@@ -11,6 +12,22 @@ namespace MateMCP.Agent.Tests;
 
 public sealed class InteractiveShellTests
 {
+    [Fact]
+    public async Task Operational_limits_apply_to_new_shell_sessions_without_expiring_existing_sessions()
+    {
+        var limits = new AgentRuntimeLimitsProvider();
+        limits.Apply(new AgentRuntimeLimitsSnapshot(1, new(8, 32, 300, 4), new(4, 16, 120, 4),
+            new(), new AgentOperationalLimits(ShellIdleTimeoutSeconds: 30, ShellMaxLifetimeSeconds: 60)));
+        await using var manager = new InteractiveShellSessionManager(Options.Create(new MateOptions()), limits);
+        var original = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None);
+        limits.Apply(new AgentRuntimeLimitsSnapshot(2, new(8, 32, 300, 4), new(4, 16, 120, 4),
+            new(), new AgentOperationalLimits(ShellIdleTimeoutSeconds: 1, ShellMaxLifetimeSeconds: 2)));
+        var replacement = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None);
+        await Task.Delay(2200);
+        Assert.Throws<KeyNotFoundException>(() => manager.Read(replacement.SessionId, 0));
+        Assert.Equal(original.SessionId, manager.Read(original.SessionId, 0).SessionId);
+    }
+
     [Fact]
     public async Task Interactive_process_supports_incremental_read_and_normal_input()
     {
@@ -60,6 +77,49 @@ public sealed class InteractiveShellTests
         Assert.True(manager.Close(first.SessionId));
     }
 
+    [Fact]
+    public async Task Shell_session_limits_are_isolated_per_client_and_updated_live()
+    {
+        var limits = new AgentRuntimeLimitsProvider();
+        limits.Apply(new AgentRuntimeLimitsSnapshot(
+            1,
+            new RuntimeLimitValues(8, 32, 300, 3),
+            new RuntimeLimitValues(4, 16, 120, 1),
+            new Dictionary<string, RuntimeLimitValues>(StringComparer.Ordinal)));
+        var options = new MateOptions
+        {
+            InteractiveShell = new InteractiveShellOptions
+            {
+                MaxSessions = 10,
+                IdleTimeoutSeconds = 30,
+                MaxLifetimeSeconds = 30,
+                MaxOutputChars = 100_000,
+                MaxInputChars = 16_384
+            }
+        };
+        await using var manager = new InteractiveShellSessionManager(Options.Create(options), limits);
+        var chatGpt = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "session-a", "request-a", "operation-a", true);
+        var gemini = new AgentRequestContext("mcp_gemini", "Gemini", "session-b", "request-b", "operation-b", true);
+
+        var chatSession = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None, chatGpt);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None, chatGpt));
+
+        var geminiSession = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None, gemini);
+        Assert.Equal(2, manager.ActiveSessionCount);
+
+        limits.Apply(new AgentRuntimeLimitsSnapshot(
+            2,
+            new RuntimeLimitValues(8, 32, 300, 3),
+            new RuntimeLimitValues(4, 16, 120, 2),
+            new Dictionary<string, RuntimeLimitValues>(StringComparer.Ordinal)));
+        var secondChatSession = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None, chatGpt);
+        Assert.Equal(3, manager.ActiveSessionCount);
+
+        Assert.True(manager.Close(chatSession.SessionId, chatGpt));
+        Assert.True(manager.Close(secondChatSession.SessionId, chatGpt));
+        Assert.True(manager.Close(geminiSession.SessionId, gemini));
+    }
     [Fact]
     public async Task Idle_session_is_cleaned_up()
     {
@@ -193,6 +253,24 @@ public sealed class InteractiveShellTests
         Assert.True(final.Output.Length <= 4096);
     }
 
+    [Fact]
+    public async Task Shell_sessions_are_owned_by_one_oauth_client_and_logical_session()
+    {
+        await using var manager = CreateManager();
+        var chatGpt = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "chat-session-1", "request-1", "operation-1", true);
+        var gemini = new AgentRequestContext("mcp_gemini", "Gemini", "gemini-session-1", "request-2", "operation-2", true);
+        var started = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None, chatGpt);
+
+        Assert.Single(manager.List(chatGpt));
+        Assert.Empty(manager.List(gemini));
+        Assert.Throws<UnauthorizedAccessException>(() => manager.Read(started.SessionId, 0, gemini));
+        Assert.Throws<UnauthorizedAccessException>(() => manager.GetCommand(started.SessionId, gemini));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            manager.WriteAsync(started.SessionId, "must-not-reach-shell", true, CancellationToken.None, gemini));
+        Assert.Throws<UnauthorizedAccessException>(() => manager.Close(started.SessionId, gemini));
+
+        Assert.True(manager.Close(started.SessionId, chatGpt));
+    }
     private static InteractiveShellSessionManager CreateManager(int maxSessions = 4, int idleSeconds = 30, int lifetimeSeconds = 30, int maxOutputChars = 100_000)
     {
         var options = new MateOptions

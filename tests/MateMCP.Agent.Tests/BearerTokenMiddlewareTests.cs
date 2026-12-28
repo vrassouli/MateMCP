@@ -17,7 +17,7 @@ public sealed class BearerTokenMiddlewareTests
         {
             nextCalled = true;
             return Task.CompletedTask;
-        });
+        }, new AgentRequestContextAuthenticator());
 
         await middleware.InvokeAsync(context, new LocalAccessCredential("test-local-token"));
 
@@ -45,7 +45,7 @@ public sealed class BearerTokenMiddlewareTests
         {
             nextCalled = true;
             return Task.CompletedTask;
-        });
+        }, new AgentRequestContextAuthenticator());
 
         await middleware.InvokeAsync(context, new LocalAccessCredential("test-local-token"));
 
@@ -64,7 +64,7 @@ public sealed class BearerTokenMiddlewareTests
         {
             nextCalled = true;
             return Task.CompletedTask;
-        });
+        }, new AgentRequestContextAuthenticator());
 
         await middleware.InvokeAsync(context, new LocalAccessCredential("test-local-token"));
 
