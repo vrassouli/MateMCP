@@ -282,9 +282,6 @@ public sealed record CompanionProjectInfo(string Id, string Name, string Root, b
 public sealed record DeviceApiKeyIssue(string ApiKey, DateTimeOffset CreatedAt, string KeyId = "");
 public sealed record NativeEnrollmentStartResult(string AuthorizationUrl, DateTimeOffset ExpiresAt);
 public sealed record NativeEnrollmentStatus(bool Pending, DateTimeOffset? ExpiresAt);
-public sealed record DeviceManagementStatus(bool Enrolled, bool EnrollmentSuppressed, string? CurrentDeviceId,
-    IReadOnlyList<ManagedDevice> Devices, string? UpstreamError = null, string? AccountEmail = null);
-public sealed record ManagedDevice(string Id, string Name, string Platform, string Status, DateTimeOffset CreatedAt, DateTimeOffset? LastSeenAt, DateTimeOffset? LastUsedAt, string McpUrl, bool IsCurrent, string ApiKeyStatus = "none", DateTimeOffset? ApiKeyCreatedAt = null, DateTimeOffset? ApiKeyLastUsedAt = null, string? ApiKeyId = null);
 
 public sealed record DesktopBackgroundUpdateStatus(bool AutoUpdateEnabled, string State, string Message,
     DateTimeOffset? LastChangedAt, long InstalledAssetId, string? LastFailure);

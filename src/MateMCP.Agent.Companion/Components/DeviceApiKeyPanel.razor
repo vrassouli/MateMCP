@@ -90,6 +90,7 @@
 @code {
     [Parameter, EditorRequired] public ManagedDevice Device { get; set; } = default!;
     [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public EventCallback<DeviceApiKeyIssued> OnIssued { get; set; }
 
     private bool Busy { get; set; }
     private bool ConfirmRenew { get; set; }
@@ -188,7 +189,7 @@
             Message = renew
                 ? "The previous key has been invalidated. Copy the new URL now."
                 : "API key created. Copy the URL now; the secret will not be shown again.";
-            await OnChanged.InvokeAsync();
+            await OnIssued.InvokeAsync(new DeviceApiKeyIssued(Device.Id, IssuedKeyId, result.CreatedAt));
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
         {

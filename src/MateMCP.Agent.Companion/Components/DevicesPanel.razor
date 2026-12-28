@@ -50,7 +50,7 @@ else
                 <div><a class="link" href="@CurrentDevice.McpUrl" target="_blank" rel="noopener noreferrer">@CurrentDevice.McpUrl</a></div>
                 <div class="muted">@FormatLastSeen(CurrentDevice.LastSeenAt)</div>
                 <div class="muted">@DeviceTimestampFormatter.FormatLastUsed(CurrentDevice.LastUsedAt)</div>
-                <DeviceApiKeyPanel Device="CurrentDevice" OnChanged="RefreshDevicesAsync" />
+                <DeviceApiKeyPanel Device="CurrentDevice" OnChanged="RefreshDevicesAsync" OnIssued="OnApiKeyIssuedAsync" />
             </div>
             <div class="actions">
                 @if (!ConfirmCurrentRemoval)
@@ -128,7 +128,7 @@ else
                             <div><a class="link" href="@device.McpUrl" target="_blank" rel="noopener noreferrer">@device.McpUrl</a></div>
                             <div class="muted">@FormatLastSeen(device.LastSeenAt)</div>
                             <div class="muted">@DeviceTimestampFormatter.FormatLastUsed(device.LastUsedAt)</div>
-                            <DeviceApiKeyPanel Device="device" OnChanged="RefreshDevicesAsync" />
+                            <DeviceApiKeyPanel Device="device" OnChanged="RefreshDevicesAsync" OnIssued="OnApiKeyIssuedAsync" />
                             <div class="actions">
                                 @if (ConfirmRevokeId == device.Id)
                                 {
@@ -153,7 +153,8 @@ else
     private readonly CancellationTokenSource _disposeCts = new();
     private Task? _pollTask;
     private bool _disposed;
-    private DeviceManagementStatus? Status { get; set; }
+    private readonly DeviceManagementSnapshot _snapshot = new();
+    private DeviceManagementStatus? Status => _snapshot.Status;
     private NativeEnrollmentStatus? PendingEnrollment { get; set; }
     private string? Error { get; set; }
     private string? Message { get; set; }
@@ -182,16 +183,25 @@ else
     private Task RefreshDevicesAsync()
         => _disposed || _disposeCts.IsCancellationRequested ? Task.CompletedTask : RefreshAsync(_disposeCts.Token);
 
+    private Task OnApiKeyIssuedAsync(DeviceApiKeyIssued issue)
+    {
+        // EventCallback renders the parent before an awaited refresh finishes.
+        // Publish the successful issuance metadata synchronously first.
+        _snapshot.ApplyIssuedKey(issue);
+        return RefreshDevicesAsync();
+    }
+
     private async Task RefreshAsync(CancellationToken ct)
     {
         if (_disposed || ct.IsCancellationRequested || Busy || !AgentProcess.IsRunning()) return;
+        var generation = _snapshot.BeginRefresh();
         try
         {
             var status = await Api.GetDevicesAsync(ct);
             var pendingEnrollment = await Api.GetNativeEnrollmentStatusAsync(ct);
             if (_disposed || ct.IsCancellationRequested) return;
 
-            Status = status;
+            if (!_snapshot.TryApply(generation, status)) return;
             PendingEnrollment = pendingEnrollment;
             Error = null;
         }
@@ -304,13 +314,15 @@ else
     {
         try
         {
-            Status = await Api.GetDevicesAsync(_disposeCts.Token);
+            var generation = _snapshot.BeginRefresh();
+            _snapshot.TryApply(generation, await Api.GetDevicesAsync(_disposeCts.Token));
             Error = null;
         }
         catch (HttpRequestException)
         {
             await Task.Delay(800, _disposeCts.Token);
-            Status = await Api.GetDevicesAsync(_disposeCts.Token);
+            var generation = _snapshot.BeginRefresh();
+            _snapshot.TryApply(generation, await Api.GetDevicesAsync(_disposeCts.Token));
         }
     }
 
