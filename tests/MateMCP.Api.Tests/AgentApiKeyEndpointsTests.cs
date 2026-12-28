@@ -336,6 +336,134 @@ public sealed class AgentApiKeyEndpointsTests
         Assert.False(AgentApiKeyCredential.TryGetKeyId(null, out _));
     }
 
+    [Fact]
+    public async Task Active_key_is_recoverable_from_any_owned_device_but_not_foreign_or_revoked_actors()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        using var actor = fixture.App.GetTestClient();
+        actor.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.ActorToken);
+        using var other = fixture.App.GetTestClient();
+        other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "target-device-token");
+        using var foreign = fixture.App.GetTestClient();
+        foreign.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "foreign-device-token");
+        const string targetPath = "/api/agents/agt_target/devices/agt_actor/api-key";
+        using var created = await actor.PostAsync("/api/agents/agt_actor/devices/agt_actor/api-key", null);
+        created.EnsureSuccessStatusCode();
+        var issued = await created.Content.ReadFromJsonAsync<AgentApiKeyIssue>();
+        Assert.NotNull(issued);
+
+        using var recovered = await other.GetAsync(targetPath);
+        recovered.EnsureSuccessStatusCode();
+        Assert.True(recovered.Headers.CacheControl?.NoStore);
+        Assert.Equal("no-referrer", recovered.Headers.GetValues("Referrer-Policy").Single());
+        Assert.Equal(issued, await recovered.Content.ReadFromJsonAsync<AgentApiKeyIssue>());
+        using var ownRecovery = await actor.GetAsync("/api/agents/agt_actor/devices/agt_actor/api-key");
+        Assert.Equal(issued, await ownRecovery.Content.ReadFromJsonAsync<AgentApiKeyIssue>());
+        using var foreignRecovery = await foreign.GetAsync("/api/agents/agt_foreign/devices/agt_actor/api-key");
+        Assert.Equal(HttpStatusCode.NotFound, foreignRecovery.StatusCode);
+        using var spoofed = await foreign.GetAsync(targetPath);
+        Assert.Equal(HttpStatusCode.Unauthorized, spoofed.StatusCode);
+
+        using var list = await other.GetAsync("/api/agents/agt_target/devices");
+        var listBody = await list.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(issued.ApiKey, listBody, StringComparison.Ordinal);
+        using var json = JsonDocument.Parse(listBody);
+        var status = json.RootElement.EnumerateArray().Single(x => x.GetProperty("id").GetString() == "agt_actor");
+        Assert.True(status.GetProperty("apiKeyRecoverable").GetBoolean());
+        Assert.False(status.TryGetProperty("protectedKey", out _));
+
+        using (var scope = fixture.App.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var key = await db.AgentApiKeys.SingleAsync();
+            Assert.NotNull(key.ProtectedKey);
+            Assert.DoesNotContain(issued.ApiKey, key.ProtectedKey, StringComparison.Ordinal);
+            Assert.True(AgentApiKeyCredential.Verify(issued.ApiKey, key.KeyHash));
+            Assert.DoesNotContain(issued.ApiKey, string.Join("\n", await db.AuditEvents.Select(x => x.Detail).ToListAsync()), StringComparison.Ordinal);
+        }
+
+        using var renewed = await other.PostAsync(targetPath + "/renew", null);
+        renewed.EnsureSuccessStatusCode();
+        var replacement = await renewed.Content.ReadFromJsonAsync<AgentApiKeyIssue>();
+        Assert.NotNull(replacement);
+        Assert.NotEqual(issued.ApiKey, replacement.ApiKey);
+        using var oldAuthentication = await AuthenticateKeyAsync(actor, "agt_actor", issued.ApiKey);
+        Assert.Equal(HttpStatusCode.Unauthorized, oldAuthentication.StatusCode);
+        using var newRecovery = await actor.GetAsync("/api/agents/agt_actor/devices/agt_actor/api-key");
+        Assert.Equal(replacement, await newRecovery.Content.ReadFromJsonAsync<AgentApiKeyIssue>());
+
+        using var revoked = await other.PostAsync(targetPath + "/revoke", null);
+        revoked.EnsureSuccessStatusCode();
+        using var afterRevocation = await other.GetAsync(targetPath);
+        Assert.Equal(HttpStatusCode.NotFound, afterRevocation.StatusCode);
+        using (var scope = fixture.App.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            Assert.Null((await db.AgentApiKeys.SingleAsync()).ProtectedKey);
+        }
+
+        using var reissued = await actor.PostAsync("/api/agents/agt_actor/devices/agt_actor/api-key", null);
+        reissued.EnsureSuccessStatusCode();
+        using var removedActor = await actor.DeleteAsync("/api/agents/agt_actor/devices/agt_target");
+        removedActor.EnsureSuccessStatusCode();
+        using var revokedActor = await other.GetAsync(targetPath);
+        Assert.Equal(HttpStatusCode.Unauthorized, revokedActor.StatusCode);
+        using var deleted = await actor.DeleteAsync("/api/agents/agt_actor/devices/agt_actor/api-key");
+        deleted.EnsureSuccessStatusCode();
+        using var deletedRecovery = await actor.GetAsync("/api/agents/agt_actor/devices/agt_actor/api-key");
+        Assert.Equal(HttpStatusCode.NotFound, deletedRecovery.StatusCode);
+    }
+
+    [Fact]
+    public async Task Legacy_hash_only_key_stays_valid_and_requires_explicit_renewal_to_recover()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        using var client = fixture.App.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.ActorToken);
+        var legacy = AgentApiKeyCredential.Generate();
+        using (var scope = fixture.App.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            db.AgentApiKeys.Add(new AgentApiKey
+            {
+                AgentDeviceId = fixture.TargetDeviceId, KeyId = legacy.KeyId, KeyHash = legacy.KeyHash
+            });
+            await db.SaveChangesAsync();
+        }
+        const string path = "/api/agents/agt_actor/devices/agt_target/api-key";
+        using var authentication = await AuthenticateKeyAsync(client, "agt_target", legacy.Token);
+        Assert.Equal(HttpStatusCode.OK, authentication.StatusCode);
+        using var recovery = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Conflict, recovery.StatusCode);
+        using var list = await client.GetAsync("/api/agents/agt_actor/devices");
+        using var json = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+        Assert.False(json.RootElement.EnumerateArray().Single(x => x.GetProperty("id").GetString() == "agt_target").GetProperty("apiKeyRecoverable").GetBoolean());
+        using var renew = await client.PostAsync(path + "/renew", null);
+        renew.EnsureSuccessStatusCode();
+        var issued = await renew.Content.ReadFromJsonAsync<AgentApiKeyIssue>();
+        using var retrieved = await client.GetAsync(path);
+        Assert.Equal(issued, await retrieved.Content.ReadFromJsonAsync<AgentApiKeyIssue>());
+    }
+
+    [Fact]
+    public async Task Disabled_owner_cannot_recover_api_key()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        using var client = fixture.App.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", fixture.ActorToken);
+        const string path = "/api/agents/agt_actor/devices/agt_target/api-key";
+        using var created = await client.PostAsync(path, null);
+        created.EnsureSuccessStatusCode();
+        using (var scope = fixture.App.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            (await db.Users.SingleAsync(x => x.Email == "api-key-owner@example.test")).IsDisabled = true;
+            await db.SaveChangesAsync();
+        }
+        using var recovery = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, recovery.StatusCode);
+    }
+
     private static async Task<HttpResponseMessage> AuthenticateKeyAsync(HttpClient client, string deviceId, string apiKey)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/internal/agents/api-key/authenticate")
@@ -369,6 +497,7 @@ public sealed class AgentApiKeyEndpointsTests
 
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseTestServer();
+            builder.Services.AddSingleton(new MateMCP.Api.Security.AgentApiKeyProtection(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider()));
             builder.Logging.ClearProviders();
             if (sharedMemory)
                 builder.Services.AddDbContext<ControlPlaneDbContext>(options => options.UseSqlite(connectionString));

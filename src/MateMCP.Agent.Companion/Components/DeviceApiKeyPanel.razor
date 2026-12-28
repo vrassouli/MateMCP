@@ -5,7 +5,7 @@
         <strong>API key link</strong>
         <span class="device-api-key-status @StatusClass">@StatusText</span>
     </div>
-    <div class="muted device-api-key-description">Uses this device's configured MCP permissions. The secret is shown only when a key is created or renewed.</div>
+    <div class="muted device-api-key-description">Uses this device's configured MCP permissions. Your active API link is available from devices enrolled to your account. Treat it as a secret.</div>
     @if (!CanIssueKey)
     {
         <div class="error device-api-key-error">API-key links require an HTTPS Relay public URL. Revoke or delete an existing key here, but configure HTTPS before creating or renewing one.</div>
@@ -21,13 +21,35 @@
     @if (!string.IsNullOrWhiteSpace(IssuedUrl))
     {
         <div class="device-api-key-issued">
-            <strong>Copy this URL now</strong>
-            <div class="muted">The complete key cannot be retrieved later. Renew it if this URL is lost.</div>
+            <strong>MCP URL with API key</strong>
+            <div class="muted">This URL grants access to the configured permissions of this device. Share it only with trusted AI providers.</div>
             <code class="device-api-key-url">@IssuedUrl</code>
             <div class="actions">
                 <Button Text="Copy MCP link" OnClick="CopyUrlAsync" Disabled="@Busy" />
             </div>
         </div>
+    }
+
+    @if (Device.ApiKeyStatus == "active" && string.IsNullOrWhiteSpace(IssuedUrl))
+    {
+        @if (Device.ApiKeyRecoverable == false)
+        {
+            <div class="muted">This key was issued before link recovery was supported. Renew it once to make its URL available on all your devices. Renewing invalidates the old URL.</div>
+        }
+        else if (Device.ApiKeyRecoverable == true)
+        {
+            <div class="actions">
+                <Button Text="@(Loading ? "Loading API link..." : "Show API link")" OnClick="LoadUrlAsync" Disabled="@(Busy || Loading || !CanIssueKey)" />
+            </div>
+            @if (!string.IsNullOrEmpty(LoadError))
+            {
+                <div class="error device-api-key-error">@LoadError</div>
+            }
+        }
+        else
+        {
+            <div class="muted">Link recovery requires an updated Control Plane and Agent.</div>
+        }
     }
 
     @if (!string.IsNullOrWhiteSpace(Message))
@@ -99,6 +121,10 @@
     private string? IssuedUrl { get; set; }
     private DateTimeOffset? IssuedAt { get; set; }
     private string? IssuedKeyId { get; set; }
+    private string? AttemptedKeyId { get; set; }
+    private bool Loading { get; set; }
+    private long RecoveryGeneration { get; set; }
+    private string? LoadError { get; set; }
     private string? Message { get; set; }
     private string? Error { get; set; }
 
@@ -142,6 +168,53 @@
         }
     }
 
+    protected override Task OnParametersSetAsync()
+    {
+        if (Device.ApiKeyStatus != "active" || Device.ApiKeyRecoverable != true)
+            return Task.CompletedTask;
+        if (string.IsNullOrEmpty(IssuedUrl) && !string.IsNullOrEmpty(Device.ApiKeyId) &&
+            !string.Equals(AttemptedKeyId, Device.ApiKeyId, StringComparison.Ordinal))
+            return LoadUrlAsync();
+        return Task.CompletedTask;
+    }
+
+    private async Task LoadUrlAsync()
+    {
+        if (Busy || Loading || !CanIssueKey || Device.ApiKeyStatus != "active" ||
+            Device.ApiKeyRecoverable != true || string.IsNullOrWhiteSpace(Device.ApiKeyId))
+            return;
+
+        var generation = ++RecoveryGeneration;
+        var deviceId = Device.Id;
+        var keyId = Device.ApiKeyId;
+        AttemptedKeyId = keyId;
+        Loading = true;
+        LoadError = null;
+        bool IsCurrent() => generation == RecoveryGeneration && !Busy && Device.Id == deviceId &&
+            Device.ApiKeyStatus == "active" && Device.ApiKeyId == keyId;
+
+        try
+        {
+            var result = await Api.GetDeviceApiKeyAsync(deviceId);
+            // A delayed response must never replace a newly renewed or revoked key.
+            if (!IsCurrent() || result.KeyId != keyId)
+                return;
+            Message = null;
+            IssuedAt = result.CreatedAt;
+            IssuedKeyId = result.KeyId;
+            IssuedUrl = $"{Device.McpUrl}?api_key={Uri.EscapeDataString(result.ApiKey)}";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
+        {
+            if (IsCurrent())
+                LoadError = "Could not retrieve the API link. Retry Show API link.";
+        }
+        finally
+        {
+            Loading = false;
+        }
+    }
+
     private void BeginRenew()
     {
         ClearFeedback();
@@ -176,6 +249,7 @@
 
     private async Task IssueAsync(bool renew)
     {
+        ++RecoveryGeneration;
         Busy = true;
         ClearFeedback();
         try
@@ -187,8 +261,8 @@
             IssuedKeyId = string.IsNullOrWhiteSpace(result.KeyId) ? null : result.KeyId;
             IssuedUrl = $"{Device.McpUrl}?api_key={Uri.EscapeDataString(result.ApiKey)}";
             Message = renew
-                ? "The previous key has been invalidated. Copy the new URL now."
-                : "API key created. Copy the URL now; the secret will not be shown again.";
+                ? "The previous key has been invalidated. The new link is active."
+                : "API key created. The new link is active.";
             await OnIssued.InvokeAsync(new DeviceApiKeyIssued(Device.Id, IssuedKeyId, result.CreatedAt));
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
@@ -203,6 +277,7 @@
 
     private async Task RevokeAsync()
     {
+        ++RecoveryGeneration;
         Busy = true;
         try
         {
@@ -226,6 +301,7 @@
 
     private async Task DeleteAsync()
     {
+        ++RecoveryGeneration;
         Busy = true;
         try
         {
@@ -267,6 +343,7 @@
     private void ClearFeedback()
     {
         Error = null;
+        LoadError = null;
         Message = null;
     }
 

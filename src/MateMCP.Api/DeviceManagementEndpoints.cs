@@ -63,6 +63,7 @@ public static class DeviceManagementEndpoints
                     device.LastUsedAt,
                     apiKeyStatus = apiKey is null ? "none" : apiKey.RevokedAt is null ? "active" : "revoked",
                     apiKeyId = apiKey?.KeyId,
+                    apiKeyRecoverable = apiKey is { RevokedAt: null, ProtectedKey: not null },
                     apiKeyCreatedAt = apiKey?.CreatedAt,
                     apiKeyLastUsedAt = apiKey?.LastUsedAt,
                     mcpUrl = $"{relayUrl.TrimEnd('/')}/mcp/{device.PublicId}",
@@ -94,6 +95,41 @@ public static class DeviceManagementEndpoints
             });
             await db.SaveChangesAsync(context.RequestAborted);
             return Results.Ok(new { status = "revoked", deviceId = target.PublicId });
+        });
+
+        app.MapGet("/api/agents/{agentId}/devices/{targetAgentId}/api-key", async (
+            string agentId,
+            string targetAgentId,
+            HttpContext context,
+            ControlPlaneDbContext db,
+            AgentApiKeyProtection protection) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            context.Items["MateMCP.ReferrerPolicy"] = "no-referrer";
+            context.Response.Headers["Referrer-Policy"] = "no-referrer";
+
+            var actor = await AuthenticateAgent(context, agentId, db);
+            if (actor is null) return Results.Unauthorized();
+            var target = await FindOwnedActiveDeviceAsync(targetAgentId, actor.OwnerId, db, context.RequestAborted);
+            if (target is null) return Results.NotFound();
+            if (!Uri.TryCreate(relayUrl, UriKind.Absolute, out var relayUri) || relayUri.Scheme != Uri.UriSchemeHttps)
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+            var key = await db.AgentApiKeys.AsNoTracking().SingleOrDefaultAsync(
+                x => x.AgentDeviceId == target.Id && x.RevokedAt == null, context.RequestAborted);
+            if (key is null) return Results.NotFound();
+            try
+            {
+                var token = protection.Recover(key);
+                if (token is null)
+                    return Results.Conflict(new { error = "api_key_not_recoverable" });
+                return Results.Ok(new AgentApiKeyIssue(token, key.CreatedAt, key.KeyId));
+            }
+            catch (CryptographicException)
+            {
+                // Keep the existing hash usable; never reveal corrupt material or exception contents.
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
         });
 
         app.MapPost("/api/agents/{agentId}/devices/{targetAgentId}/api-key", async (
@@ -155,6 +191,7 @@ public static class DeviceManagementEndpoints
             return Results.Conflict(new { error = "api_key_already_active", message = "An API key is already active for this device. Renew it to replace the current key." });
 
         var generated = AgentApiKeyCredential.Generate();
+        var protectedKey = context.RequestServices.GetRequiredService<AgentApiKeyProtection>().Protect(target.Id, generated);
         var now = DateTimeOffset.UtcNow;
         var previousKeyId = existing?.KeyId;
 
@@ -165,6 +202,7 @@ public static class DeviceManagementEndpoints
                 AgentDeviceId = target.Id,
                 KeyId = generated.KeyId,
                 KeyHash = generated.KeyHash,
+                ProtectedKey = protectedKey,
                 CreatedAt = now
             });
         }
@@ -172,6 +210,7 @@ public static class DeviceManagementEndpoints
         {
             existing.KeyId = generated.KeyId;
             existing.KeyHash = generated.KeyHash;
+            existing.ProtectedKey = protectedKey;
             existing.CreatedAt = now;
             existing.LastUsedAt = null;
             existing.RevokedAt = null;
@@ -217,6 +256,7 @@ public static class DeviceManagementEndpoints
             return Results.Ok(new { status = "revoked" });
 
         apiKey.RevokedAt = DateTimeOffset.UtcNow;
+        apiKey.ProtectedKey = null;
         db.AuditEvents.Add(new AuditEvent
         {
             UserId = actor.OwnerId,

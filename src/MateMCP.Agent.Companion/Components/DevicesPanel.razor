@@ -50,7 +50,7 @@ else
                 <div><a class="link" href="@CurrentDevice.McpUrl" target="_blank" rel="noopener noreferrer">@CurrentDevice.McpUrl</a></div>
                 <div class="muted">@FormatLastSeen(CurrentDevice.LastSeenAt)</div>
                 <div class="muted">@DeviceTimestampFormatter.FormatLastUsed(CurrentDevice.LastUsedAt)</div>
-                <DeviceApiKeyPanel Device="CurrentDevice" OnChanged="RefreshDevicesAsync" OnIssued="OnApiKeyIssuedAsync" />
+                <DeviceApiKeyPanel Device="CurrentDevice" @key="CurrentDevice.Id" OnChanged="RefreshDevicesAsync" OnIssued="OnApiKeyIssuedAsync" />
             </div>
             <div class="actions">
                 @if (!ConfirmCurrentRemoval)

@@ -65,3 +65,5 @@ For every Agent-facing change:
 7. Document any unavoidable exception here with its reason, user impact, and fallback.
 
 An Issue about platform parity remains open until the relevant build/package workflows are green and the installable artifacts have been produced.
+
+- Windows and macOS Companion display recoverable API-key links for the current device and other active devices of the same owner. Retrieval uses the owner-scoped Control Plane management endpoint; ordinary device polling never includes secrets. The OAuth URL remains unchanged.

@@ -258,6 +258,17 @@ app.MapDelete("/devices/{deviceId}", async (string deviceId, HttpContext context
     catch (HttpRequestException ex) { return Results.Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway); }
 });
 
+app.MapGet("/devices/{deviceId}/api-key", async (string deviceId, HttpContext context, DeviceManagementService devices, CancellationToken ct) =>
+{
+    if (!IsLoopback(context)) return Results.NotFound();
+    context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    try { return Results.Ok(await devices.GetApiKeyAsync(deviceId, ct)); }
+    catch (InvalidOperationException) { return Results.StatusCode(StatusCodes.Status409Conflict); }
+    catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Conflict)
+    { return Results.StatusCode((int)ex.StatusCode.Value); }
+    catch (HttpRequestException) { return Results.StatusCode(StatusCodes.Status502BadGateway); }
+});
 app.MapPost("/devices/{deviceId}/api-key", async (string deviceId, HttpContext context, DeviceManagementService devices, CancellationToken ct) =>
 {
     if (!IsLoopback(context)) return Results.NotFound();

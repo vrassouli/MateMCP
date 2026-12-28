@@ -100,6 +100,18 @@ public sealed class DeviceManagementService(
         response.EnsureSuccessStatusCode();
     }
 
+    public async Task<DeviceApiKeyIssue> GetApiKeyAsync(string targetDeviceId, CancellationToken ct)
+    {
+        var (agentId, client) = await CreateManagementClientAsync(ct);
+        using (client)
+        using (var response = await client.GetAsync(ApiKeyPath(agentId, targetDeviceId), ct))
+        {
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadFromJsonAsync<DeviceApiKeyIssue>(Json, ct)
+                ?? throw new InvalidOperationException("The Control Plane returned an empty API-key response.");
+        }
+    }
+
     public async Task<DeviceApiKeyIssue> CreateApiKeyAsync(string targetDeviceId, CancellationToken ct)
     {
         var (agentId, client) = await CreateManagementClientAsync(ct);
@@ -208,4 +220,5 @@ public sealed record ManagedDevice(
     string ApiKeyStatus = "none",
     DateTimeOffset? ApiKeyCreatedAt = null,
     DateTimeOffset? ApiKeyLastUsedAt = null,
-    string? ApiKeyId = null);
+    string? ApiKeyId = null,
+    bool? ApiKeyRecoverable = null);

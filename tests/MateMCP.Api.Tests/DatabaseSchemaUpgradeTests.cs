@@ -74,6 +74,16 @@ public sealed class DatabaseSchemaUpgradeTests
         await DatabaseSchemaUpgrade.EnsureAgentApiKeysAsync(db, "sqlite");
         await DatabaseSchemaUpgrade.EnsureAgentApiKeysAsync(db, "sqlite");
 
+        // Also upgrade an already existing hash-only schema.
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"AgentApiKeys\" DROP COLUMN \"ProtectedKey\";");
+        await DatabaseSchemaUpgrade.EnsureAgentApiKeysAsync(db, "sqlite");
+        await DatabaseSchemaUpgrade.EnsureAgentApiKeysAsync(db, "sqlite");
+        await using (var columnCommand = connection.CreateCommand())
+        {
+            columnCommand.CommandText = "SELECT COUNT(*) FROM pragma_table_info('AgentApiKeys') WHERE name = 'ProtectedKey';";
+            Assert.Equal(1L, (long)(await columnCommand.ExecuteScalarAsync())!);
+        }
+
         await using (var tableCommand = connection.CreateCommand())
         {
             tableCommand.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'AgentApiKeys';";

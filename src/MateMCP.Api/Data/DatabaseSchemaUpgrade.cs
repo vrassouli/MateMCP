@@ -209,6 +209,7 @@ public static class DatabaseSchemaUpgrade
                     "AgentDeviceId" TEXT NOT NULL,
                     "KeyId" TEXT NOT NULL,
                     "KeyHash" TEXT NOT NULL,
+                    "ProtectedKey" TEXT NULL,
                     "CreatedAt" TEXT NOT NULL,
                     "LastUsedAt" TEXT NULL,
                     "RevokedAt" TEXT NULL,
@@ -221,6 +222,30 @@ public static class DatabaseSchemaUpgrade
                     ON "AgentApiKeys" ("AgentDeviceId");
                 """,
                 cancellationToken);
+            var connection = db.Database.GetDbConnection();
+            var shouldClose = connection.State != ConnectionState.Open;
+            if (shouldClose)
+                await db.Database.OpenConnectionAsync(cancellationToken);
+            try
+            {
+                var columnExists = false;
+                await using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = "PRAGMA table_info('AgentApiKeys');";
+                    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                    while (await reader.ReadAsync(cancellationToken))
+                        if (string.Equals(reader.GetString(1), "ProtectedKey", StringComparison.OrdinalIgnoreCase))
+                            columnExists = true;
+                }
+                if (!columnExists)
+                    await db.Database.ExecuteSqlRawAsync(
+                        "ALTER TABLE \"AgentApiKeys\" ADD COLUMN \"ProtectedKey\" TEXT NULL;", cancellationToken);
+            }
+            finally
+            {
+                if (shouldClose)
+                    await db.Database.CloseConnectionAsync();
+            }
             return;
         }
 
@@ -235,6 +260,7 @@ public static class DatabaseSchemaUpgrade
                         [AgentDeviceId] uniqueidentifier NOT NULL,
                         [KeyId] nvarchar(32) NOT NULL,
                         [KeyHash] nvarchar(64) NOT NULL,
+                        [ProtectedKey] nvarchar(max) NULL,
                         [CreatedAt] datetimeoffset NOT NULL,
                         [LastUsedAt] datetimeoffset NULL,
                         [RevokedAt] datetimeoffset NULL,
@@ -243,6 +269,9 @@ public static class DatabaseSchemaUpgrade
                             FOREIGN KEY ([AgentDeviceId]) REFERENCES [dbo].[Agents] ([Id]) ON DELETE CASCADE
                     );
                 END;
+
+                IF COL_LENGTH(N'dbo.AgentApiKeys', N'ProtectedKey') IS NULL
+                    ALTER TABLE [dbo].[AgentApiKeys] ADD [ProtectedKey] nvarchar(max) NULL;
 
                 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_AgentApiKeys_KeyId' AND [object_id] = OBJECT_ID(N'dbo.AgentApiKeys'))
                     CREATE UNIQUE INDEX [IX_AgentApiKeys_KeyId] ON [dbo].[AgentApiKeys] ([KeyId]);

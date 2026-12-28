@@ -1026,7 +1026,8 @@ a.link {
     padding: 8px;
     border: 1px solid var(--border, #d8dde5);
     border-radius: 4px;
-    background: var(--surface, #fff);
+    background: var(--colorNeutralBackground2, Canvas);
+    color: var(--colorNeutralForeground1, CanvasText);
     overflow-wrap: anywhere;
     user-select: all;
     font-size: 11px;

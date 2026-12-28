@@ -7,6 +7,8 @@ using MateMCP.Api.ExternalAuth;
 using MateMCP.Api.Portal;
 using Microsoft.AspNetCore;
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.DataProtection;
+using MateMCP.Api.Security;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -26,6 +28,12 @@ var connectionString = string.IsNullOrWhiteSpace(encodedConnectionString) ? conf
 var internalKey = configuration["MateMCP:InternalApiKey"] ?? throw new InvalidOperationException("Configure MateMCP:InternalApiKey.");
 var dataDirectory = configuration["MateMCP:KeyPath"] ?? "/data";
 Directory.CreateDirectory(dataDirectory);
+// Dedicated, persistent key ring. Do not change the application's cookie/OAuth protection.
+var apiKeyRing = Directory.CreateDirectory(Path.Combine(dataDirectory, "agent-api-key-protection"));
+if (!OperatingSystem.IsWindows())
+    File.SetUnixFileMode(apiKeyRing.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+builder.Services.AddSingleton(new AgentApiKeyProtection(
+    DataProtectionProvider.Create(apiKeyRing, config => config.SetApplicationName("MateMCP.AgentApiKeyRecovery"))));
 var externalAuthCatalog = ExternalAuthCatalog.FromConfiguration(configuration);
 
 builder.Services.Configure<ForwardedHeadersOptions>(o => { o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto; o.KnownIPNetworks.Clear(); o.KnownProxies.Clear(); });
