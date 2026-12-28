@@ -16,6 +16,7 @@ public sealed class AgentRequestContextAuthenticator
     public const string SessionIdHeader = "X-MateMCP-Logical-Session";
     public const string RequestIdHeader = "X-MateMCP-Relay-Request";
     public const string OperationIdHeader = "X-MateMCP-Relay-Operation";
+    public const string VerifiedGrantHeader = "X-MateMCP-Verified-Grant";
     public const string SignatureHeader = "X-MateMCP-Context-Signature";
 
     private static readonly string[] ContextHeaders =
@@ -25,6 +26,7 @@ public sealed class AgentRequestContextAuthenticator
         SessionIdHeader,
         RequestIdHeader,
         OperationIdHeader,
+        VerifiedGrantHeader,
         SignatureHeader
     ];
 
@@ -42,9 +44,10 @@ public sealed class AgentRequestContextAuthenticator
         string clientName,
         string sessionId,
         string requestId,
-        string operationId)
+        string operationId,
+        bool hasVerifiedGrant = false)
     {
-        var context = Normalize(clientKey, clientName, sessionId, requestId, operationId);
+        var context = Normalize(clientKey, clientName, sessionId, requestId, operationId, hasVerifiedGrant);
         foreach (var header in ContextHeaders)
             message.Headers.Remove(header);
 
@@ -53,6 +56,7 @@ public sealed class AgentRequestContextAuthenticator
         message.Headers.TryAddWithoutValidation(SessionIdHeader, context.SessionId);
         message.Headers.TryAddWithoutValidation(RequestIdHeader, context.RequestId);
         message.Headers.TryAddWithoutValidation(OperationIdHeader, context.OperationId);
+        message.Headers.TryAddWithoutValidation(VerifiedGrantHeader, context.HasVerifiedGrant ? "1" : "0");
         message.Headers.TryAddWithoutValidation(SignatureHeader, Sign(context));
     }
 
@@ -64,13 +68,15 @@ public sealed class AgentRequestContextAuthenticator
             !TrySingle(headers, SessionIdHeader, out var sessionId) ||
             !TrySingle(headers, RequestIdHeader, out var requestId) ||
             !TrySingle(headers, OperationIdHeader, out var operationId) ||
+            !TrySingle(headers, VerifiedGrantHeader, out var verifiedGrant) ||
+            verifiedGrant is not ("0" or "1") ||
             !TrySingle(headers, SignatureHeader, out var suppliedSignature))
             return false;
 
         NormalizedContext normalized;
         try
         {
-            normalized = Normalize(clientKey, clientName, sessionId, requestId, operationId);
+            normalized = Normalize(clientKey, clientName, sessionId, requestId, operationId, verifiedGrant == "1");
         }
         catch (ArgumentException)
         {
@@ -99,7 +105,8 @@ public sealed class AgentRequestContextAuthenticator
             normalized.SessionId,
             normalized.RequestId,
             normalized.OperationId,
-            true);
+            true,
+            normalized.HasVerifiedGrant);
         return true;
     }
 
@@ -110,7 +117,8 @@ public sealed class AgentRequestContextAuthenticator
             context.ClientName,
             context.SessionId,
             context.RequestId,
-            context.OperationId);
+            context.OperationId,
+            context.HasVerifiedGrant ? "1" : "0");
         return Convert.ToBase64String(HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes(payload)));
     }
 
@@ -119,7 +127,8 @@ public sealed class AgentRequestContextAuthenticator
         string clientName,
         string sessionId,
         string requestId,
-        string operationId)
+        string operationId,
+        bool hasVerifiedGrant)
     {
         clientKey = Required(clientKey, 64, nameof(clientKey));
         if (clientKey.Any(ch => !(char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_')))
@@ -129,7 +138,7 @@ public sealed class AgentRequestContextAuthenticator
         sessionId = Required(sessionId, 128, nameof(sessionId));
         requestId = Required(requestId, 96, nameof(requestId));
         operationId = Required(operationId, 96, nameof(operationId));
-        return new NormalizedContext(clientKey, clientName, sessionId, requestId, operationId);
+        return new NormalizedContext(clientKey, clientName, sessionId, requestId, operationId, hasVerifiedGrant);
     }
 
     private static string Required(string? value, int maxLength, string parameter)
@@ -168,5 +177,6 @@ public sealed class AgentRequestContextAuthenticator
         string ClientName,
         string SessionId,
         string RequestId,
-        string OperationId);
+        string OperationId,
+        bool HasVerifiedGrant);
 }

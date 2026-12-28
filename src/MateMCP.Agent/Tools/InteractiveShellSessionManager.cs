@@ -198,7 +198,7 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
     {
         if (owner is null) return;
         if (!string.Equals(session.OwnerClientKey, owner.ClientKey, StringComparison.Ordinal) ||
-            !string.Equals(session.OwnerSessionId, owner.SessionId, StringComparison.Ordinal))
+            !string.Equals(session.OwnerResourceSessionId, owner.ResourceSessionId, StringComparison.Ordinal))
             throw new UnauthorizedAccessException("This shell session belongs to a different AI client or logical session.");
     }
     private void CleanupExpired()
@@ -306,6 +306,7 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
             OwnerClientKey = owner?.ClientKey;
             OwnerClientName = owner?.ClientName;
             OwnerSessionId = owner?.SessionId;
+            OwnerResourceSessionId = owner?.ResourceSessionId;
             CreatedAt = DateTimeOffset.UtcNow;
             LastTouched = CreatedAt;
             _connection.ProcessExited += (_, e) =>
@@ -329,9 +330,10 @@ public sealed class InteractiveShellSessionManager : IAsyncDisposable
         public string? OwnerClientKey { get; }
         public string? OwnerClientName { get; }
         public string? OwnerSessionId { get; }
+        public string? OwnerResourceSessionId { get; }
         public bool IsOwnedBy(AgentRequestContext? owner) => owner is null ||
             (string.Equals(OwnerClientKey, owner.ClientKey, StringComparison.Ordinal) &&
-             string.Equals(OwnerSessionId, owner.SessionId, StringComparison.Ordinal));
+             string.Equals(OwnerResourceSessionId, owner.ResourceSessionId, StringComparison.Ordinal));
         public DateTimeOffset CreatedAt { get; }
         public DateTimeOffset LastTouched { get; private set; }
 

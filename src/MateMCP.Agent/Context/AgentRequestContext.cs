@@ -10,9 +10,22 @@ public sealed record AgentRequestContext(
     string SessionId,
     string RequestId,
     string OperationId,
-    bool IsRelayed)
+    bool IsRelayed,
+    bool HasVerifiedGrant = false)
 {
     public const string ItemKey = "MateMCP.AgentRequestContext";
+    private const string StatelessRelaySessionPrefix = "relay-stateless-";
+
+    // Relay-generated IDs correlate transport requests, not a persistent AI conversation.
+    // Only an authenticated grant can own resources across such IDs. Explicit client
+    // sessions, local clients and legacy Relay requests retain their session boundary.
+    // Never use this property for approval rules or operation deduplication.
+    public string? ResourceSessionId =>
+        IsRelayed && HasVerifiedGrant && ClientKey.StartsWith("mcp_", StringComparison.Ordinal) &&
+        SessionId.StartsWith(StatelessRelaySessionPrefix, StringComparison.Ordinal) &&
+        Guid.TryParseExact(SessionId[StatelessRelaySessionPrefix.Length..], "N", out _)
+            ? null
+            : SessionId;
 
     public static AgentRequestContext Local(HttpContext? context)
     {

@@ -5,7 +5,7 @@ using OpenIddict.Abstractions;
 
 namespace MateMCP.Relay;
 
-internal sealed record McpClientIdentity(string ClientKey, string ClientName)
+internal sealed record McpClientIdentity(string ClientKey, string ClientName, bool HasVerifiedGrant)
 {
     private static readonly string[] ReservedHeaders =
     [
@@ -14,6 +14,7 @@ internal sealed record McpClientIdentity(string ClientKey, string ClientName)
         "X-MateMCP-Logical-Session",
         "X-MateMCP-Relay-Request",
         "X-MateMCP-Relay-Operation",
+        "X-MateMCP-Verified-Grant",
         "X-MateMCP-Context-Signature"
     ];
 
@@ -46,7 +47,7 @@ internal sealed record McpClientIdentity(string ClientKey, string ClientName)
         if (string.IsNullOrWhiteSpace(name))
             name = "Unknown MCP client";
 
-        return new McpClientIdentity(key, name);
+        return new McpClientIdentity(key, name, grantId is not null);
     }
 
     public static bool IsReservedHeader(string name)

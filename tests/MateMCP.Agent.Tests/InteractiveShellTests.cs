@@ -125,9 +125,15 @@ public sealed class InteractiveShellTests
     {
         await using var manager = CreateManager(idleSeconds: 1, lifetimeSeconds: 30);
         var started = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None);
-        await Task.Delay(1600);
-        Assert.Throws<KeyNotFoundException>(() => manager.Read(started.SessionId, 0));
+        // PTY startup output can arrive after StartAsync returns and legitimately
+        // refresh LastTouched. Verify timer-driven cleanup within a bounded window
+        // instead of assuming startup is finished before a fixed delay.
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (manager.ActiveSessionCount != 0 && DateTimeOffset.UtcNow < deadline)
+            await Task.Delay(100);
+
         Assert.Equal(0, manager.ActiveSessionCount);
+        Assert.Throws<KeyNotFoundException>(() => manager.Read(started.SessionId, 0));
     }
 
     [Fact]
@@ -271,6 +277,27 @@ public sealed class InteractiveShellTests
 
         Assert.True(manager.Close(started.SessionId, chatGpt));
     }
+    [Fact]
+    public async Task Stateless_relay_shell_continues_across_transport_ids_but_not_grants_or_explicit_sessions()
+    {
+        await using var manager = CreateManager();
+        var first = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "relay-stateless-" + Guid.NewGuid().ToString("N"), "r1", "op1", true, HasVerifiedGrant: true);
+        var next = first with { SessionId = "relay-stateless-" + Guid.NewGuid().ToString("N"), RequestId = "r2", OperationId = "op2" };
+        var otherGrant = next with { ClientKey = "mcp_gemini", ClientName = "Gemini" };
+        var explicitSession = next with { SessionId = "explicit-session" };
+        var started = await manager.StartAsync(PromptCommand(), WorkingDirectory(), CancellationToken.None, first);
+
+        Assert.Equal(started.SessionId, manager.Read(started.SessionId, 0, next).SessionId);
+        Assert.Equal(PromptCommand(), manager.GetCommand(started.SessionId, next));
+        Assert.Equal(WorkingDirectory(), manager.GetWorkingDirectory(started.SessionId, next));
+        Assert.Throws<UnauthorizedAccessException>(() => manager.Read(started.SessionId, 0, otherGrant));
+        Assert.Throws<UnauthorizedAccessException>(() => manager.Read(started.SessionId, 0, explicitSession));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => manager.WriteSecretAsync(started.SessionId, "not-allowed", true, CancellationToken.None, otherGrant));
+        Assert.Throws<UnauthorizedAccessException>(() => manager.Close(started.SessionId, otherGrant));
+        await manager.WriteAsync(started.SessionId, "hello", true, CancellationToken.None, next);
+        Assert.True(manager.Close(started.SessionId, next));
+    }
+
     private static InteractiveShellSessionManager CreateManager(int maxSessions = 4, int idleSeconds = 30, int lifetimeSeconds = 30, int maxOutputChars = 100_000)
     {
         var options = new MateOptions

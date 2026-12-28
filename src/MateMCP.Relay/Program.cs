@@ -506,7 +506,11 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
         requestBody.Length == 0 ? null : Convert.ToBase64String(requestBody),
         operationId,
         clientIdentity.ClientKey,
-        clientIdentity.ClientName);
+        clientIdentity.ClientName)
+    {
+        SessionId = RelayRequest.ResolveSessionId(headers, !apiKeyAuthenticated && clientIdentity.HasVerifiedGrant),
+        HasVerifiedGrant = !apiKeyAuthenticated && clientIdentity.HasVerifiedGrant
+    };
 
     RelayResponse response;
     try
