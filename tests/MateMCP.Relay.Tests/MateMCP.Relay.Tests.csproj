@@ -20,6 +20,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../src/MateMCP.Relay/MateMCP.Relay.csproj" />
     <ProjectReference Include="../../src/MateMCP.Agent/MateMCP.Agent.csproj" />
   </ItemGroup>
