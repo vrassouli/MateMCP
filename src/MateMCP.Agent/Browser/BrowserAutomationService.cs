@@ -711,9 +711,9 @@ public sealed class BrowserAutomationService : IAsyncDisposable
         if (!keyDown || !modifiers.Any(value => value is "CTRL" or "META")) return [];
         return key switch
         {
-            "A" => ["SelectAll"],
-            "Z" when modifiers.Contains("SHIFT") => ["Redo"],
-            "Z" => ["Undo"],
+            "A" => ["selectAll"],
+            "Z" when modifiers.Contains("SHIFT") => ["redo"],
+            "Z" => ["undo"],
             _ => []
         };
     }
