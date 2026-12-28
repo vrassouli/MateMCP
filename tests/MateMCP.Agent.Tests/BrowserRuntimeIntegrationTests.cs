@@ -41,6 +41,57 @@ public sealed class BrowserRuntimeIntegrationTests
     }
 
     [Fact]
+    public async Task Dedicated_browser_disposal_is_idempotent_and_bounded()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("MATEMCP_BROWSER_INTEGRATION"), "1", StringComparison.Ordinal))
+            return;
+
+        var channel = Environment.GetEnvironmentVariable("MATEMCP_BROWSER_CHANNEL") ??
+            (OperatingSystem.IsWindows() ? "msedge" : "chrome");
+        await using var server = new LoopbackPageServer();
+        var browser = new BrowserAutomationService();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        var opened = await browser.OpenAsync(server.Url, channel, timeout.Token);
+        Assert.True(opened.Active);
+
+        await browser.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+        await browser.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Dedicated_browser_disposal_aborts_a_stalled_operation_within_bound()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("MATEMCP_BROWSER_INTEGRATION"), "1", StringComparison.Ordinal))
+            return;
+
+        var channel = Environment.GetEnvironmentVariable("MATEMCP_BROWSER_CHANNEL") ??
+            (OperatingSystem.IsWindows() ? "msedge" : "chrome");
+        await using var server = new LoopbackPageServer();
+        var browser = new BrowserAutomationService();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        try
+        {
+            var opened = await browser.OpenAsync(server.Url, channel, timeout.Token);
+            Assert.True(opened.Active);
+
+            var stalledOperation = browser.ClickAsync(
+                new BrowserSelector(Role: "button", Name: "Hang"),
+                CancellationToken.None);
+            await Task.Delay(250);
+
+            await browser.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+            var completed = await Task.WhenAny(stalledOperation, Task.Delay(TimeSpan.FromSeconds(5)));
+            Assert.Same(stalledOperation, completed);
+            try { await stalledOperation; } catch { }
+        }
+        finally
+        {
+            await browser.DisposeAsync();
+        }
+    }
+    [Fact]
     public async Task Dedicated_browser_executes_real_semantic_flow()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("MATEMCP_BROWSER_INTEGRATION"), "1", StringComparison.Ordinal))
@@ -220,6 +271,7 @@ public sealed class BrowserRuntimeIntegrationTests
   <label for="enabled">Enabled</label>
   <input id="enabled" type="checkbox">
   <button aria-label="Increment" onclick="const h=document.getElementById('count');const n=Number(h.dataset.count)+1;h.dataset.count=String(n);h.textContent='Count '+n;">Increment</button>
+  <button aria-label="Hang" onclick="while(true){}">Hang</button>
   <h1 id="count" data-count="0">Count 0</h1>
 </body>
 </html>

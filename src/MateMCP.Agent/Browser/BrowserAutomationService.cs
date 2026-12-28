@@ -84,6 +84,7 @@ public sealed class BrowserAutomationService : IAsyncDisposable
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private int _disposed;
     private Process? _process;
     private CdpClient? _browserCdp;
     private CdpClient? _cdp;
@@ -1173,7 +1174,43 @@ JSON.stringify((() => {
 
     public async ValueTask DisposeAsync()
     {
-        await _gate.WaitAsync();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        var acquired = await _gate.WaitAsync(TimeSpan.FromSeconds(5));
+        if (!acquired)
+        {
+            _cdp?.Abort();
+            _browserCdp?.Abort();
+            try { if (_process is { HasExited: false }) _process.Kill(entireProcessTree: true); } catch { }
+            acquired = await _gate.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        if (!acquired)
+        {
+            var cdp = _cdp;
+            _cdp = null;
+            cdp?.Abort();
+            if (cdp is not null)
+                try { await cdp.DisposeAsync(); } catch { }
+
+            var browserCdp = _browserCdp;
+            _browserCdp = null;
+            browserCdp?.Abort();
+            if (browserCdp is not null)
+                try { await browserCdp.DisposeAsync(); } catch { }
+
+            try { if (_process is { HasExited: false }) _process.Kill(entireProcessTree: true); } catch { }
+            _process?.Dispose();
+            _process = null;
+            if (_profileDirectory is { } profile)
+                await TryDeleteDirectoryAsync(profile);
+            _profileDirectory = null;
+            _channel = null;
+            _viewport = null;
+            return;
+        }
+
         try { await CloseCoreAsync(); }
         finally
         {
@@ -1314,6 +1351,11 @@ JSON.stringify((() => {
             }
         }
 
+        public void Abort()
+        {
+            try { _lifetime.Cancel(); } catch (ObjectDisposedException) { }
+            try { _socket.Abort(); } catch { }
+        }
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
