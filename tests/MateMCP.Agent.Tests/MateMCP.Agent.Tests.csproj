@@ -23,6 +23,8 @@
     <Compile Include="../../src/MateMCP.Agent.Companion/Services/TerminalOutputSanitizer.cs" Link="Companion/TerminalOutputSanitizer.cs" />
     <Compile Include="../../src/MateMCP.Agent.Companion/Services/CompanionLifecycleStore.cs" Link="Companion/CompanionLifecycleStore.cs" />
     <Compile Include="../../src/MateMCP.Agent.Companion/Services/DeviceTimestampFormatter.cs" Link="Companion/DeviceTimestampFormatter.cs" />
+    <Compile Include="../../src/MateMCP.Agent.Companion/Services/DeviceManagementModels.cs" Link="Companion/DeviceManagementModels.cs" />
+    <Compile Include="../../src/MateMCP.Agent.Companion/Services/DeviceManagementSnapshot.cs" Link="Companion/DeviceManagementSnapshot.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/MateMCP.Agent/MateMCP.Agent.csproj" />

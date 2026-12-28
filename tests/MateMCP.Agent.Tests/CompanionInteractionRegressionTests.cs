@@ -24,6 +24,9 @@ public sealed class CompanionInteractionRegressionTests
         Assert.Contains("IssuedKeyId = string.IsNullOrWhiteSpace(result.KeyId) ? null : result.KeyId;", apiKeyPanel, StringComparison.Ordinal);
         Assert.Contains("Device.ApiKeyId", apiKeyPanel, StringComparison.Ordinal);
         Assert.Contains("string.Equals(Device.ApiKeyId, IssuedKeyId, StringComparison.Ordinal)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("OnIssued.InvokeAsync(new DeviceApiKeyIssued(Device.Id, IssuedKeyId, result.CreatedAt))", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("OnIssued=\"OnApiKeyIssuedAsync\"", devicesPanel, StringComparison.Ordinal);
+        Assert.Contains("_snapshot.ApplyIssuedKey(issue);", devicesPanel, StringComparison.Ordinal);
         Assert.Contains("Clipboard.Default.SetTextAsync(IssuedUrl)", apiKeyPanel, StringComparison.Ordinal);
         Assert.Contains("The secret is shown only when a key is created or renewed.", apiKeyPanel, StringComparison.Ordinal);
         Assert.DoesNotContain("localStorage", apiKeyPanel, StringComparison.OrdinalIgnoreCase);
@@ -248,7 +251,7 @@ public sealed class CompanionInteractionRegressionTests
 
         Assert.Contains("@DeviceTimestampFormatter.FormatLastUsed(CurrentDevice.LastUsedAt)", panel, StringComparison.Ordinal);
         Assert.Contains("@DeviceTimestampFormatter.FormatLastUsed(device.LastUsedAt)", panel, StringComparison.Ordinal);
-        Assert.Contains("DateTimeOffset? LastUsedAt", companionClient, StringComparison.Ordinal);
+        Assert.Equal(typeof(DateTimeOffset?), typeof(ManagedDevice).GetProperty(nameof(ManagedDevice.LastUsedAt))!.PropertyType);
         Assert.Contains("DateTimeOffset? LastUsedAt", agentService, StringComparison.Ordinal);
         Assert.Contains("TimeSpan.FromSeconds(5)", panel, StringComparison.Ordinal);
         Assert.Contains("await RefreshAsync(ct);", panel, StringComparison.Ordinal);
