@@ -144,7 +144,16 @@ public sealed class AgentApiKeyEndpointsTests
         Assert.Equal(HttpStatusCode.OK, created.StatusCode);
         var first = await created.Content.ReadFromJsonAsync<AgentApiKeyIssue>();
         Assert.NotNull(first);
-        Assert.True(AgentApiKeyCredential.TryGetKeyId(first.ApiKey, out _));
+        Assert.True(AgentApiKeyCredential.TryGetKeyId(first.ApiKey, out var firstKeyId));
+        Assert.Equal(firstKeyId, first.KeyId);
+        using (var initialStatusResponse = await client.GetAsync("/api/agents/agt_actor/devices"))
+        using (var initialStatusJson = JsonDocument.Parse(await initialStatusResponse.Content.ReadAsStringAsync()))
+        {
+            var targetStatus = initialStatusJson.RootElement.EnumerateArray()
+                .Single(x => x.GetProperty("id").GetString() == "agt_target");
+            Assert.Equal(first.KeyId, targetStatus.GetProperty("apiKeyId").GetString());
+            Assert.Equal(first.CreatedAt, targetStatus.GetProperty("apiKeyCreatedAt").GetDateTimeOffset());
+        }
         await using (var keyScope = fixture.App.Services.CreateAsyncScope())
         {
             var keyDb = keyScope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
@@ -173,6 +182,14 @@ public sealed class AgentApiKeyEndpointsTests
         var second = await renewed.Content.ReadFromJsonAsync<AgentApiKeyIssue>();
         Assert.NotNull(second);
         Assert.NotEqual(first.ApiKey, second.ApiKey);
+        Assert.NotEqual(first.KeyId, second.KeyId);
+        using (var renewedStatusResponse = await client.GetAsync("/api/agents/agt_actor/devices"))
+        using (var renewedStatusJson = JsonDocument.Parse(await renewedStatusResponse.Content.ReadAsStringAsync()))
+        {
+            var targetStatus = renewedStatusJson.RootElement.EnumerateArray()
+                .Single(x => x.GetProperty("id").GetString() == "agt_target");
+            Assert.Equal(second.KeyId, targetStatus.GetProperty("apiKeyId").GetString());
+        }
 
         using var oldKey = await AuthenticateKeyAsync(client, "agt_target", first.ApiKey);
         Assert.Equal(HttpStatusCode.Unauthorized, oldKey.StatusCode);
@@ -188,6 +205,7 @@ public sealed class AgentApiKeyEndpointsTests
         {
             var targetStatus = statusJson.RootElement.EnumerateArray().Single(x => x.GetProperty("id").GetString() == "agt_target");
             Assert.Equal("revoked", targetStatus.GetProperty("apiKeyStatus").GetString());
+            Assert.Equal(second.KeyId, targetStatus.GetProperty("apiKeyId").GetString());
         }
         using var regenerated = await client.PostAsync("/api/agents/agt_actor/devices/agt_target/api-key", null);
         Assert.Equal(HttpStatusCode.OK, regenerated.StatusCode);
@@ -204,6 +222,7 @@ public sealed class AgentApiKeyEndpointsTests
         {
             var targetStatus = statusJson.RootElement.EnumerateArray().Single(x => x.GetProperty("id").GetString() == "agt_target");
             Assert.Equal("none", targetStatus.GetProperty("apiKeyStatus").GetString());
+            Assert.Equal(JsonValueKind.Null, targetStatus.GetProperty("apiKeyId").ValueKind);
         }
         await using var scope = fixture.App.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();

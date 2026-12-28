@@ -279,12 +279,12 @@ public sealed record AgentActivityStatus(bool InUse, int ActiveLeases, DateTimeO
 public sealed record AgentPowerStatus(bool PreventSleepWhileInUse, bool Supported, bool InUse, bool SleepPrevented, string Message, string? LastError = null);
 public sealed record CompanionProjectInfo(string Id, string Name, string Root, bool Read, bool Write, bool Shell, bool Available);
 
-public sealed record DeviceApiKeyIssue(string ApiKey, DateTimeOffset CreatedAt);
+public sealed record DeviceApiKeyIssue(string ApiKey, DateTimeOffset CreatedAt, string KeyId = "");
 public sealed record NativeEnrollmentStartResult(string AuthorizationUrl, DateTimeOffset ExpiresAt);
 public sealed record NativeEnrollmentStatus(bool Pending, DateTimeOffset? ExpiresAt);
 public sealed record DeviceManagementStatus(bool Enrolled, bool EnrollmentSuppressed, string? CurrentDeviceId,
     IReadOnlyList<ManagedDevice> Devices, string? UpstreamError = null, string? AccountEmail = null);
-public sealed record ManagedDevice(string Id, string Name, string Platform, string Status, DateTimeOffset CreatedAt, DateTimeOffset? LastSeenAt, DateTimeOffset? LastUsedAt, string McpUrl, bool IsCurrent, string ApiKeyStatus = "none", DateTimeOffset? ApiKeyCreatedAt = null, DateTimeOffset? ApiKeyLastUsedAt = null);
+public sealed record ManagedDevice(string Id, string Name, string Platform, string Status, DateTimeOffset CreatedAt, DateTimeOffset? LastSeenAt, DateTimeOffset? LastUsedAt, string McpUrl, bool IsCurrent, string ApiKeyStatus = "none", DateTimeOffset? ApiKeyCreatedAt = null, DateTimeOffset? ApiKeyLastUsedAt = null, string? ApiKeyId = null);
 
 public sealed record DesktopBackgroundUpdateStatus(bool AutoUpdateEnabled, string State, string Message,
     DateTimeOffset? LastChangedAt, long InstalledAssetId, string? LastFailure);
