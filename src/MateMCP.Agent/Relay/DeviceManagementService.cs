@@ -185,7 +185,7 @@ public sealed class DeviceManagementService(
     }
 }
 
-public sealed record DeviceApiKeyIssue(string ApiKey, DateTimeOffset CreatedAt);
+public sealed record DeviceApiKeyIssue(string ApiKey, DateTimeOffset CreatedAt, string KeyId = "");
 
 public sealed record DeviceManagementStatus(
     bool Enrolled,
@@ -207,4 +207,5 @@ public sealed record ManagedDevice(
     bool IsCurrent,
     string ApiKeyStatus = "none",
     DateTimeOffset? ApiKeyCreatedAt = null,
-    DateTimeOffset? ApiKeyLastUsedAt = null);
+    DateTimeOffset? ApiKeyLastUsedAt = null,
+    string? ApiKeyId = null);

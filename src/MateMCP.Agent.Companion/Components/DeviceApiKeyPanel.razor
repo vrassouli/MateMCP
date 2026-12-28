@@ -97,6 +97,7 @@
     private bool ConfirmDelete { get; set; }
     private string? IssuedUrl { get; set; }
     private DateTimeOffset? IssuedAt { get; set; }
+    private string? IssuedKeyId { get; set; }
     private string? Message { get; set; }
     private string? Error { get; set; }
 
@@ -120,13 +121,22 @@
 
     protected override void OnParametersSet()
     {
-        if (IssuedAt is null)
+        if (IssuedAt is null && string.IsNullOrWhiteSpace(IssuedKeyId))
             return;
 
-        if (Device.ApiKeyStatus != "active" || Device.ApiKeyCreatedAt != IssuedAt)
+        // Prefer the stable key identity. Timestamp equality is only a compatibility
+        // fallback for an older Agent/Control Plane that does not return ApiKeyId yet.
+        var hasKeyIdentity = !string.IsNullOrWhiteSpace(Device.ApiKeyId) &&
+                             !string.IsNullOrWhiteSpace(IssuedKeyId);
+        var issuedKeyIsCurrent = hasKeyIdentity
+            ? string.Equals(Device.ApiKeyId, IssuedKeyId, StringComparison.Ordinal)
+            : Device.ApiKeyCreatedAt == IssuedAt;
+
+        if (Device.ApiKeyStatus != "active" || !issuedKeyIsCurrent)
         {
             IssuedUrl = null;
             IssuedAt = null;
+            IssuedKeyId = null;
             Message = "The previously issued link is no longer active.";
         }
     }
@@ -173,6 +183,7 @@
                 ? await Api.RenewDeviceApiKeyAsync(Device.Id)
                 : await Api.CreateDeviceApiKeyAsync(Device.Id);
             IssuedAt = result.CreatedAt;
+            IssuedKeyId = string.IsNullOrWhiteSpace(result.KeyId) ? null : result.KeyId;
             IssuedUrl = $"{Device.McpUrl}?api_key={Uri.EscapeDataString(result.ApiKey)}";
             Message = renew
                 ? "The previous key has been invalidated. Copy the new URL now."
@@ -197,6 +208,7 @@
             await Api.RevokeDeviceApiKeyAsync(Device.Id);
             IssuedUrl = null;
             IssuedAt = null;
+            IssuedKeyId = null;
             ConfirmRevoke = false;
             Message = "API key revoked. The Agent connection is unchanged.";
             await OnChanged.InvokeAsync();
@@ -219,6 +231,7 @@
             await Api.DeleteDeviceApiKeyAsync(Device.Id);
             IssuedUrl = null;
             IssuedAt = null;
+            IssuedKeyId = null;
             ConfirmDelete = false;
             Message = "API key record deleted. Audit history is retained.";
             await OnChanged.InvokeAsync();

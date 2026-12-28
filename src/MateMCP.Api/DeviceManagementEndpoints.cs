@@ -62,6 +62,7 @@ public static class DeviceManagementEndpoints
                     device.LastSeenAt,
                     device.LastUsedAt,
                     apiKeyStatus = apiKey is null ? "none" : apiKey.RevokedAt is null ? "active" : "revoked",
+                    apiKeyId = apiKey?.KeyId,
                     apiKeyCreatedAt = apiKey?.CreatedAt,
                     apiKeyLastUsedAt = apiKey?.LastUsedAt,
                     mcpUrl = $"{relayUrl.TrimEnd('/')}/mcp/{device.PublicId}",
@@ -188,7 +189,7 @@ public static class DeviceManagementEndpoints
         {
             await db.SaveChangesAsync(context.RequestAborted);
             await transaction.CommitAsync(context.RequestAborted);
-            return Results.Ok(new AgentApiKeyIssue(generated.Token, now));
+            return Results.Ok(new AgentApiKeyIssue(generated.Token, now, generated.KeyId));
         }
         catch (DbUpdateException)
         {
@@ -294,4 +295,4 @@ public static class DeviceManagementEndpoints
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 }
 
-public sealed record AgentApiKeyIssue(string ApiKey, DateTimeOffset CreatedAt);
+public sealed record AgentApiKeyIssue(string ApiKey, DateTimeOffset CreatedAt, string KeyId);

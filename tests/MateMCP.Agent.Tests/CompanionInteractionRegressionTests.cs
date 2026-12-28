@@ -21,6 +21,9 @@ public sealed class CompanionInteractionRegressionTests
         Assert.Contains("Api.RevokeDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
         Assert.Contains("Api.DeleteDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
         Assert.Contains("Uri.EscapeDataString(result.ApiKey)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("IssuedKeyId = string.IsNullOrWhiteSpace(result.KeyId) ? null : result.KeyId;", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Device.ApiKeyId", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("string.Equals(Device.ApiKeyId, IssuedKeyId, StringComparison.Ordinal)", apiKeyPanel, StringComparison.Ordinal);
         Assert.Contains("Clipboard.Default.SetTextAsync(IssuedUrl)", apiKeyPanel, StringComparison.Ordinal);
         Assert.Contains("The secret is shown only when a key is created or renewed.", apiKeyPanel, StringComparison.Ordinal);
         Assert.DoesNotContain("localStorage", apiKeyPanel, StringComparison.OrdinalIgnoreCase);
