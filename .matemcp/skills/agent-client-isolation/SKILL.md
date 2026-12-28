@@ -16,6 +16,7 @@ Use this skill when changing how multiple independent MCP clients share one Mate
 - Persistent AllowAlways rules intentionally remain Agent-wide. Do not scope or reinterpret them by client without an explicit product decision and migration plan.
 - The cross-layer two-client concurrency path is covered by tests/MateMCP.Relay.Tests/MultiClientIsolationIntegrationTests.cs: separate OAuth grant identities pass through RelayRequestScheduler, signed Agent context headers, BearerTokenMiddleware, and the Agent concurrency gate.
 - Pending approval records and remote approval summaries should identify the requesting client and a bounded session label without exposing tokens or raw request payloads.
+- Relay operation deduplication must be scoped by ClientKey, logical SessionId, and OperationId. When a legacy request has no authenticated ClientKey, do not deduplicate it across requests.
 
 ## Stateful resource ownership
 

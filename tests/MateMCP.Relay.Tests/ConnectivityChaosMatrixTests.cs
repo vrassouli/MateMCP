@@ -260,7 +260,9 @@ public sealed class ConnectivityChaosMatrixTests
             "/mcp",
             new Dictionary<string, string[]> { ["Mcp-Session-Id"] = [sessionId] },
             Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("same-payload")),
-            operationId);
+            operationId,
+            "integration-client",
+            "Integration test client");
 
     private static AgentRelay.RelayResponse AgentResponse(string id, string value)
         => new(id, 200, new Dictionary<string, string[]>(), Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(value)), null);

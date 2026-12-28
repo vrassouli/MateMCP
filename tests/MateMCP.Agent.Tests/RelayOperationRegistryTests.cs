@@ -36,6 +36,54 @@ public sealed class RelayOperationRegistryTests
     }
 
     [Fact]
+    public async Task Same_operation_id_is_isolated_by_client_and_logical_session()
+    {
+        var registry = NewRegistry();
+        var executions = 0;
+
+        Task<RelayResponse> Execute(CancellationToken _)
+        {
+            Interlocked.Increment(ref executions);
+            return Task.FromResult(Response("executed"));
+        }
+
+        await registry.ExecuteAsync(
+            Request("client-a-request-1", "shared-operation", "same-payload", "client-a", "session-a"),
+            Execute, CancellationToken.None, CancellationToken.None);
+        await registry.ExecuteAsync(
+            Request("client-b-request-1", "shared-operation", "same-payload", "client-b", "session-a"),
+            Execute, CancellationToken.None, CancellationToken.None);
+        await registry.ExecuteAsync(
+            Request("client-a-request-2", "shared-operation", "same-payload", "client-a", "session-b"),
+            Execute, CancellationToken.None, CancellationToken.None);
+
+        Assert.Equal(3, executions);
+        Assert.Equal(3, registry.Count);
+    }
+
+    [Fact]
+    public async Task Legacy_requests_without_client_identity_are_not_deduplicated()
+    {
+        var registry = NewRegistry();
+        var executions = 0;
+
+        Task<RelayResponse> Execute(CancellationToken _)
+        {
+            Interlocked.Increment(ref executions);
+            return Task.FromResult(Response("executed"));
+        }
+
+        await registry.ExecuteAsync(
+            Request("legacy-request-1", "shared-operation", "same-payload", clientKey: null, sessionId: "legacy-session"),
+            Execute, CancellationToken.None, CancellationToken.None);
+        await registry.ExecuteAsync(
+            Request("legacy-request-2", "shared-operation", "same-payload", clientKey: null, sessionId: "legacy-session"),
+            Execute, CancellationToken.None, CancellationToken.None);
+
+        Assert.Equal(2, executions);
+    }
+
+    [Fact]
     public async Task Completed_duplicate_replays_cached_result_without_reexecution()
     {
         var registry = NewRegistry();
@@ -116,8 +164,27 @@ public sealed class RelayOperationRegistryTests
     private static RelayOperationRegistry NewRegistry()
         => new(NullLogger<RelayOperationRegistry>.Instance, 32, TimeSpan.FromMinutes(5), () => DateTimeOffset.UtcNow);
 
-    private static RelayRequest Request(string id, string operationId, string payload = "payload")
-        => new(id, "POST", "/mcp", new(), Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(payload)), operationId);
+    private static RelayRequest Request(
+        string id,
+        string operationId,
+        string payload = "payload",
+        string? clientKey = "test-client",
+        string? sessionId = "test-session")
+    {
+        var headers = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(sessionId))
+            headers["Mcp-Session-Id"] = [sessionId];
+
+        return new(
+            id,
+            "POST",
+            "/mcp",
+            headers,
+            Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(payload)),
+            operationId,
+            clientKey,
+            clientKey);
+    }
 
     private static RelayResponse Response(string id) => new(id, 200, new(), "cmVzdWx0", null);
     private static TaskCompletionSource NewTcs() => new(TaskCreationOptions.RunContinuationsAsynchronously);
