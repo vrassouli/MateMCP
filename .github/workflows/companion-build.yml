@@ -246,6 +246,20 @@ jobs:
       - name: Smoke test unified Windows installer
         shell: pwsh
         run: |
+          $tokens = $null
+          $parseErrors = $null
+          $installerAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $env:GITHUB_WORKSPACE 'scripts\install-windows.ps1'), [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count -gt 0) { throw 'Windows Agent installer has PowerShell syntax errors.' }
+          $functionAst = $installerAst.Find({
+              param($node)
+              $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Stop-ProcessTreeBestEffort'
+          }, $true)
+          if ($null -eq $functionAst) { throw 'Race-tolerant process-tree termination helper is missing.' }
+          $taskkillPath = Join-Path $env:WINDIR 'System32\taskkill.exe'
+          . ([scriptblock]::Create($functionAst.Extent.Text))
+          $missingPid = [int]::MaxValue
+          while (Get-Process -Id $missingPid -ErrorAction SilentlyContinue) { $missingPid-- }
+          Stop-ProcessTreeBestEffort -ProcessId $missingPid
           & package/install-desktop-windows.ps1 -NoStart
           $root = Join-Path $env:LOCALAPPDATA 'MateMCP'
           $startup = [Environment]::GetFolderPath('Startup')

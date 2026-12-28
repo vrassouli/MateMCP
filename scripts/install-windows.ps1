@@ -118,12 +118,31 @@ foreach ($payloadProcess in $payloadProcesses) {
 }
 
 $taskkillPath = Join-Path $env:WINDIR 'System32\taskkill.exe'
+function Stop-ProcessTreeBestEffort {
+    param([int]$ProcessId)
+
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        # A process may exit between the snapshot/Get-Process check and taskkill.
+        # Treat that race as benign; the verification loop below still fails
+        # if any process from the original Agent tree remains alive.
+        $ErrorActionPreference = 'Continue'
+        & $taskkillPath /PID $ProcessId /T /F *> $null
+    }
+    catch {
+        # Process termination is verified against the captured PIDs below.
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+}
+
 foreach ($agentProcess in $agentProcesses) {
-    & $taskkillPath /PID $agentProcess.ProcessId /T /F *> $null
+    Stop-ProcessTreeBestEffort -ProcessId ([int]$agentProcess.ProcessId)
 }
 foreach ($payloadProcess in $payloadProcesses) {
     if (Get-Process -Id $payloadProcess.ProcessId -ErrorAction SilentlyContinue) {
-        & $taskkillPath /PID $payloadProcess.ProcessId /T /F *> $null
+        Stop-ProcessTreeBestEffort -ProcessId ([int]$payloadProcess.ProcessId)
     }
 }
 
