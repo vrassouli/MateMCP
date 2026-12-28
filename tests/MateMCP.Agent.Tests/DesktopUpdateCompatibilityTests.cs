@@ -146,6 +146,8 @@ public sealed class DesktopUpdateCompatibilityTests
         Assert.Contains("& $taskkillPath /PID $ProcessId /T /F", windowsInstaller, StringComparison.Ordinal);
         Assert.Contains("Stop-ProcessTreeBestEffort -ProcessId ([int]$agentProcess.ProcessId)", windowsInstaller, StringComparison.Ordinal);
         Assert.Contains("verification loop below still fails", windowsInstaller, StringComparison.Ordinal);
+        var windowsWorkflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "companion-build.yml"));
+        Assert.Contains("Stop-ProcessTreeBestEffort -ProcessId 2147483647", windowsWorkflow, StringComparison.Ordinal);
         Assert.Contains("StartsWith($targetPrefix", windowsInstaller, StringComparison.Ordinal);
         Assert.Contains("launched from a MateMCP Agent shell", windowsInstaller, StringComparison.Ordinal);
         Assert.Contains("MateMCP-AgentBackup-", windowsInstaller, StringComparison.Ordinal);
