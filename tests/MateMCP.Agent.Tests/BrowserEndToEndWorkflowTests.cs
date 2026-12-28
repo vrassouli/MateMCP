@@ -16,16 +16,18 @@ public sealed class BrowserEndToEndWorkflowTests
         var channel = Environment.GetEnvironmentVariable("MATEMCP_BROWSER_CHANNEL") ?? (OperatingSystem.IsWindows() ? "msedge" : "chrome");
         await using var server = new LoopbackVisualAppServer();
         await using var browser = new BrowserAutomationService();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var cancellationToken = timeout.Token;
         var visual = new BrowserVisualQaService(browser);
         var started = Stopwatch.StartNew();
 
-        var opened = await browser.OpenAsync(server.Url, channel);
+        var opened = await browser.OpenAsync(server.Url, channel, cancellationToken);
         Assert.True(opened.Active);
-        await NavigateToDevicesAsync(browser);
-        await browser.FillAsync(new BrowserSelector(Role: "textbox", Name: "Search devices"), "router");
-        await browser.FillAsync(new BrowserSelector(Role: "combobox", Name: "Device type"), "switch");
+        await NavigateToDevicesAsync(browser, cancellationToken);
+        await browser.FillAsync(new BrowserSelector(Role: "textbox", Name: "Search devices"), "router", cancellationToken);
+        await browser.FillAsync(new BrowserSelector(Role: "combobox", Name: "Device type"), "switch", cancellationToken);
 
-        var populated = await browser.SnapshotAsync(300);
+        var populated = await browser.SnapshotAsync(300, cancellationToken);
         Assert.Contains(populated.Elements, e => e.Role == "textbox" && e.Name == "Search devices" && e.Value == "router");
         Assert.Contains(populated.Elements, e => e.Role == "combobox" && e.Name == "Device type" && e.Value == "switch");
         var secure = Assert.Single(populated.Elements, e => e.Role == "password" && e.Name == "Admin password");
@@ -33,45 +35,45 @@ public sealed class BrowserEndToEndWorkflowTests
         Assert.Null(secure.Value);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            browser.FillAsync(new BrowserSelector(Role: "password", Name: "Admin password"), "must-still-be-refused"));
+            browser.FillAsync(new BrowserSelector(Role: "password", Name: "Admin password"), "must-still-be-refused", cancellationToken));
 
-        var passwordTarget = await browser.BindSecretTargetAsync(new BrowserSelector(Role: "password", Name: "Admin password"));
+        var passwordTarget = await browser.BindSecretTargetAsync(new BrowserSelector(Role: "password", Name: "Admin password"), cancellationToken);
         Assert.True(passwordTarget.Protected);
-        var passwordResult = await browser.FillBoundSecretAsync(passwordTarget, "browser-e2e-password-secret");
+        var passwordResult = await browser.FillBoundSecretAsync(passwordTarget, "browser-e2e-password-secret", cancellationToken);
         Assert.True(passwordResult.Protected);
-        var afterPasswordSecret = await browser.SnapshotAsync(300);
+        var afterPasswordSecret = await browser.SnapshotAsync(300, cancellationToken);
         var passwordAfterSecret = Assert.Single(afterPasswordSecret.Elements, e => e.Role == "password" && e.Name == "Admin password");
         Assert.True(passwordAfterSecret.Protected);
         Assert.Null(passwordAfterSecret.Value);
 
-        var visibleTarget = await browser.BindSecretTargetAsync(new BrowserSelector(Role: "textbox", Name: "Search devices"));
+        var visibleTarget = await browser.BindSecretTargetAsync(new BrowserSelector(Role: "textbox", Name: "Search devices"), cancellationToken);
         Assert.False(visibleTarget.Protected);
-        var visibleResult = await browser.FillBoundSecretAsync(visibleTarget, "browser-e2e-visible-secret");
+        var visibleResult = await browser.FillBoundSecretAsync(visibleTarget, "browser-e2e-visible-secret", cancellationToken);
         Assert.False(visibleResult.Protected);
-        var whileGuarded = await browser.SnapshotAsync(300);
+        var whileGuarded = await browser.SnapshotAsync(300, cancellationToken);
         var guardedSearch = Assert.Single(whileGuarded.Elements, e => e.Role == "textbox" && e.Name == "Search devices");
         Assert.True(guardedSearch.Protected);
         Assert.Null(guardedSearch.Value);
 
-        await browser.FillAsync(new BrowserSelector(Role: "textbox", Name: "Search devices"), "router");
-        var afterGuardClear = await browser.SnapshotAsync(300);
+        await browser.FillAsync(new BrowserSelector(Role: "textbox", Name: "Search devices"), "router", cancellationToken);
+        var afterGuardClear = await browser.SnapshotAsync(300, cancellationToken);
         var restoredSearch = Assert.Single(afterGuardClear.Elements, e => e.Role == "textbox" && e.Name == "Search devices");
         Assert.False(restoredSearch.Protected);
         Assert.Equal("router", restoredSearch.Value);
 
-        var beforeDesktop = await visual.CaptureAsync(new VisualCaptureOptions(Preset: "desktop", SettleMs: 50, MaxElements: 300));
-        var beforeMobile = await visual.CaptureAsync(new VisualCaptureOptions(Preset: "mobile", SettleMs: 50, MaxElements: 300));
+        var beforeDesktop = await visual.CaptureAsync(new VisualCaptureOptions(Preset: "desktop", SettleMs: 50, MaxElements: 300), cancellationToken);
+        var beforeMobile = await visual.CaptureAsync(new VisualCaptureOptions(Preset: "mobile", SettleMs: 50, MaxElements: 300), cancellationToken);
         AssertCaptureBounded(beforeDesktop);
         AssertCaptureBounded(beforeMobile);
 
         server.SetVariant(2);
-        await browser.ReloadAsync();
-        await NavigateToDevicesAsync(browser);
-        await browser.FillAsync(new BrowserSelector(Role: "textbox", Name: "Search devices"), "router");
-        await browser.FillAsync(new BrowserSelector(Role: "combobox", Name: "Device type"), "switch");
+        await browser.ReloadAsync(cancellationToken);
+        await NavigateToDevicesAsync(browser, cancellationToken);
+        await browser.FillAsync(new BrowserSelector(Role: "textbox", Name: "Search devices"), "router", cancellationToken);
+        await browser.FillAsync(new BrowserSelector(Role: "combobox", Name: "Device type"), "switch", cancellationToken);
 
-        var afterDesktop = await visual.CaptureAsync(new VisualCaptureOptions(Preset: "desktop", SettleMs: 50, MaxElements: 300));
-        var afterMobile = await visual.CaptureAsync(new VisualCaptureOptions(Preset: "mobile", SettleMs: 50, MaxElements: 300));
+        var afterDesktop = await visual.CaptureAsync(new VisualCaptureOptions(Preset: "desktop", SettleMs: 50, MaxElements: 300), cancellationToken);
+        var afterMobile = await visual.CaptureAsync(new VisualCaptureOptions(Preset: "mobile", SettleMs: 50, MaxElements: 300), cancellationToken);
         var desktopDiff = visual.Compare(beforeDesktop.Metadata.Id, afterDesktop.Metadata.Id, 8);
         var mobileDiff = visual.Compare(beforeMobile.Metadata.Id, afterMobile.Metadata.Id, 8);
         Assert.True(desktopDiff.Comparable && desktopDiff.ChangedPixels > 0);
@@ -86,18 +88,18 @@ public sealed class BrowserEndToEndWorkflowTests
         Console.WriteLine($"[MateMCP frontend E2E] {channel}: elapsed={started.ElapsedMilliseconds}ms desktop={beforeDesktop.Metadata.Bytes}/{afterDesktop.Metadata.Bytes} mobile={beforeMobile.Metadata.Bytes}/{afterMobile.Metadata.Bytes} elements={finalSnapshot.Elements.Count} desktopChanged={desktopDiff.ChangedPercent:0.###}% mobileChanged={mobileDiff.ChangedPercent:0.###}%");
     }
 
-    private static async Task NavigateToDevicesAsync(BrowserAutomationService browser)
+    private static async Task NavigateToDevicesAsync(BrowserAutomationService browser, CancellationToken cancellationToken)
     {
-        await browser.ClickAsync(new BrowserSelector(Role: "button", Name: "Management"));
-        await WaitUntilAsync(async () => (await browser.SnapshotAsync(200)).Elements.Any(e => e.Role == "heading" && e.Name == "Management"));
-        await browser.ClickAsync(new BrowserSelector(Role: "button", Name: "Devices"));
-        await WaitUntilAsync(async () => (await browser.SnapshotAsync(200)).Elements.Any(e => e.Role == "heading" && e.Name == "Devices"));
+        await browser.ClickAsync(new BrowserSelector(Role: "button", Name: "Management"), cancellationToken);
+        await WaitUntilAsync(async token => (await browser.SnapshotAsync(200, token)).Elements.Any(e => e.Role == "heading" && e.Name == "Management"), cancellationToken);
+        await browser.ClickAsync(new BrowserSelector(Role: "button", Name: "Devices"), cancellationToken);
+        await WaitUntilAsync(async token => (await browser.SnapshotAsync(200, token)).Elements.Any(e => e.Role == "heading" && e.Name == "Devices"), cancellationToken);
     }
 
-    private static async Task WaitUntilAsync(Func<Task<bool>> condition)
+    private static async Task WaitUntilAsync(Func<CancellationToken, Task<bool>> condition, CancellationToken cancellationToken)
     {
         var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
-        while (DateTimeOffset.UtcNow < deadline) { if (await condition()) return; await Task.Delay(50); }
+        while (DateTimeOffset.UtcNow < deadline) { cancellationToken.ThrowIfCancellationRequested(); if (await condition(cancellationToken)) return; await Task.Delay(50, cancellationToken); }
         throw new TimeoutException("Frontend E2E page did not reach the expected semantic state within 5 seconds.");
     }
 

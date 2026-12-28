@@ -156,15 +156,23 @@ public sealed class FileSystemTools(ProjectRegistry projects, SkillMemoryStore m
         }
     }
 
-    [McpServerTool(Name = "filesystem_write"), Description("Writes a UTF-8 text file relative to a configured project root. Before the first project mutation, MateMCP may return status=context_required with repository instructions, relevant repository Skills and global Skills & Memory, and a contextLease; read that context and retry the same call with the supplied contextLease. Creates parent directories when needed only after context preflight succeeds.")]
+    [McpServerTool(Name = "filesystem_write"), Description("Writes a UTF-8 text file relative to a configured project root. Creating a new file does not require a hash. Updating an existing file requires expectedSha256 from filesystem_stat(includeSha256=true); if the file changed since it was read, the tool returns status=conflict without overwriting it. Writes are atomic and serialized per path. Before the first project mutation, MateMCP may return status=context_required with repository instructions, relevant repository Skills and global Skills & Memory, and a contextLease; read that context and retry the same call with the supplied contextLease. Creates parent directories when needed only after context preflight succeeds.")]
     public async Task<object> Write(
         string project,
         string path,
         string content,
         [Description("Context lease previously returned by MateMCP for this project. When status=context_required is returned, read the supplied context and retry with that lease.")] string? contextLease = null,
+        [Description("SHA-256 returned by filesystem_stat(includeSha256=true) or a previous successful filesystem_write for an existing file. Required to update an existing file; omit when creating a new file.")] string? expectedSha256 = null,
         CancellationToken cancellationToken = default)
     {
         var resolved = projects.ResolvePath(project, path, requireWrite: true);
+        var fileInfo = new FileInfo(resolved);
+        if (fileInfo.LinkTarget is not null)
+        {
+            var linkTarget = fileInfo.ResolveLinkTarget(returnFinalTarget: true);
+            if (linkTarget is not null)
+                resolved = projects.ResolvePath(project, linkTarget.FullName, requireWrite: true);
+        }
         var bootstrap = await ProjectContextBootstrap.RequireAsync(
             projects, memory, audit, options, "filesystem_write", project, path, path, contextLease, cancellationToken);
         if (bootstrap.Required)
@@ -183,10 +191,42 @@ public sealed class FileSystemTools(ProjectRegistry projects, SkillMemoryStore m
             };
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(resolved)!);
-        await File.WriteAllTextAsync(resolved, content, cancellationToken);
-        await audit.WriteAsync("filesystem.write", $"{project}:{path}", "ok", cancellationToken, project);
-        return new { status = "written", project, path, contextLease, written = true };
+        var result = await ProjectFileWriteCoordinator.WriteAsync(resolved, content, expectedSha256, cancellationToken);
+        if (!result.Written)
+        {
+            await audit.WriteAsync(
+                "filesystem.write",
+                $"{project}:{path}",
+                $"conflict:{result.ConflictReason}",
+                cancellationToken,
+                project);
+            return new
+            {
+                status = "conflict",
+                project,
+                path,
+                contextLease,
+                reason = result.ConflictReason,
+                currentSha256 = result.CurrentSha256,
+                written = false
+            };
+        }
+
+        await audit.WriteAsync(
+            "filesystem.write",
+            $"{project}:{path}",
+            result.Created ? "ok:created" : "ok:updated",
+            cancellationToken,
+            project);
+        return new
+        {
+            status = "written",
+            project,
+            path,
+            contextLease,
+            sha256 = result.Sha256,
+            written = true
+        };
     }
 
     private static long ResolveOffset(long fileLength, long offsetBytes)
