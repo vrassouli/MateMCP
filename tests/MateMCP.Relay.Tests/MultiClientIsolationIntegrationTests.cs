@@ -164,6 +164,58 @@ public sealed class MultiClientIsolationIntegrationTests
         }
     }
 
+    [Fact]
+    public async Task Stateless_relay_requests_preserve_grant_resource_scope_through_signed_agent_context()
+    {
+        var chatGpt = CreateIdentity("chatgpt-client", "chatgpt-grant", "ChatGPT");
+        var gemini = CreateIdentity("gemini-client", "gemini-grant", "Gemini");
+        var otherChatGptGrant = CreateIdentity("chatgpt-client", "another-grant", "ChatGPT");
+        var authenticator = new AgentRequestContextAuthenticator();
+        var credential = new LocalAccessCredential("integration-local-token");
+
+        async Task<AgentRequestContext> Forward(string requestId, McpClientIdentity identity, string? session = null)
+        {
+            var headers = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+            if (session is not null)
+                headers["Mcp-Session-Id"] = [session];
+
+            var relayRequest = new global::MateMCP.Relay.RelayRequest(
+                requestId, "POST", "/mcp", headers, null, $"operation-{requestId}",
+                identity.ClientKey, identity.ClientName);
+            var agentRequest = System.Text.Json.JsonSerializer.Deserialize<AgentRelayRequest>(
+                System.Text.Json.JsonSerializer.Serialize(relayRequest))!;
+            Assert.Equal(relayRequest.SessionId, agentRequest.SessionId);
+
+            AgentRequestContext? observed = null;
+            var bearer = new BearerTokenMiddleware(context =>
+            {
+                observed = AgentRequestContextAccessor.Ambient;
+                return Task.CompletedTask;
+            }, authenticator);
+
+            await bearer.InvokeAsync(CreateAgentContext(agentRequest, authenticator), credential);
+            return Assert.IsType<AgentRequestContext>(observed);
+        }
+
+        var first = await Forward("chat-first", chatGpt);
+        var next = await Forward("chat-next", chatGpt);
+        var other = await Forward("gemini", gemini);
+        var another = await Forward("chat-other-grant", otherChatGptGrant);
+        var explicitSession = await Forward("chat-explicit", chatGpt, "explicit-session");
+
+        Assert.NotEqual(first.SessionId, next.SessionId);
+        Assert.Equal(first.ClientKey, next.ClientKey);
+        Assert.Null(first.ResourceSessionId);
+        Assert.Null(next.ResourceSessionId);
+        Assert.Null(other.ResourceSessionId);
+        Assert.NotEqual(first.ClientKey, other.ClientKey);
+        Assert.NotEqual(first.ClientKey, another.ClientKey);
+        Assert.Equal("explicit-session", explicitSession.ResourceSessionId);
+        var echoed = await Forward("chat-echoed", chatGpt, first.SessionId);
+        Assert.Equal(first.SessionId, echoed.SessionId);
+        Assert.Null(echoed.ResourceSessionId);
+    }
+
     private static McpClientIdentity CreateIdentity(string clientId, string grantId, string name)
     {
         var identity = new ClaimsIdentity("Bearer");

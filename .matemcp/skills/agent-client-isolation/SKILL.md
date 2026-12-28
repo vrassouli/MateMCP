@@ -20,14 +20,15 @@ Use this skill when changing how multiple independent MCP clients share one Mate
 
 ## Stateful resource ownership
 
-- Each interactive shell session records its owner ClientKey and MCP SessionId. Enforce ownership on read, write, secret injection, command inspection, and close. The local Companion management surface is a trusted local control path and may inspect/manage all local sessions.
+- Each interactive shell session records its owner ClientKey and resource session. Enforce ownership on read, write, secret injection, command inspection, and close. The local Companion management surface is a trusted local control path and may inspect/manage all local sessions.
+- For authenticated relayed OAuth grants, the reserved relay-stateless-<GUID> correlation ID (including an echoed Relay-generated ID) denotes a transport without stable session identity. Shell, browser/desktop leases, and visual captures use the same grant-scoped resource identity across these IDs. Explicit client session IDs, local clients and legacy Relay clients retain session boundaries. Stateless conversations on a single OAuth grant cannot be distinguished. Never use ResourceSessionId for AllowSession approvals or operation deduplication; those continue to use the complete logical SessionId. Never infer statelessness from arbitrary GUID-shaped explicit session IDs.
 - The configured project workspace is shared across OAuth clients. filesystem_write requires expectedSha256 for updates to existing files, serializes writes per normalized path, writes atomically, and returns conflict on stale versions. New files are created without overwriting an existing path. Arbitrary shell commands can still mutate the shared workspace outside this coordinator; do not claim shell-level write isolation.
 - Browser automation and native desktop Computer Use currently share one exclusive per-Agent lease because both operate on shared interactive state. Acquire/renew it before a stateful action; reject a different owner with a clear conflict message.
 - CDP WebSocket shutdown must be bounded: send the close frame with a short timeout, cancel the receive loop, wait briefly, then abort the socket as a fallback. Never await a full WebSocket close handshake with CancellationToken.None during disposal. Bound connection setup and individual CDP commands as well.
 - BrowserAutomationService.DisposeAsync must also bound its gate wait and abort active CDP sockets before best-effort process cleanup; never wait indefinitely for an in-flight browser operation.
 - The lease has a configurable idle duration (five minutes by default) captured when acquired. Pin ownership while authenticated owner requests are in flight; do not allow explicit release to transfer ownership during another active owner request. Release explicitly through computer_use_release when idle. The local Companion Stop action remains authoritative and clears the lease.
 - Keep the public Companion indicator limited to the client display name. Do not expose ClientKey, OwnerSessionId, target/window title, or other private state in the public indicator file.
-- Browser visual captures are owned by the creating ClientKey and SessionId; another client/session must not be able to compare or retrieve them.
+- Browser visual captures are owned by the creating ClientKey and resource session; another client or explicit resource session must not be able to compare or retrieve them.
 
 ## Activity attribution and privacy
 

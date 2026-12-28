@@ -359,11 +359,11 @@ public sealed class ComputerUseSessionManager
             _ownerLeaseDuration = TimeSpan.FromSeconds(_runtimeLimits?.Current.Operational?.InteractiveLeaseIdleSeconds ?? OwnerLeaseIdleWindow.TotalSeconds);
             _ownerClientKey = owner.ClientKey;
             _ownerClientName = owner.ClientName;
-            _ownerSessionId = owner.SessionId;
+            _ownerSessionId = owner.ResourceSessionId;
         }
         else if (!IsSameOwner_NoLock(owner))
         {
-            var ownerSession = _ownerSessionId is { Length: > 12 } value ? value[..12] : _ownerSessionId ?? "unknown";
+            var ownerSession = _ownerSessionId is { Length: > 12 } value ? value[..12] : _ownerSessionId ?? "stateless grant";
             throw new InvalidOperationException($"Computer Use is exclusively leased by '{_ownerClientName ?? "another AI client"}' (session {ownerSession}). Wait for the lease to expire or ask the owning client to call computer_use_release.");
         }
 
@@ -373,7 +373,7 @@ public sealed class ComputerUseSessionManager
     }
     private bool IsSameOwner_NoLock(AgentRequestContext owner)
         => string.Equals(_ownerClientKey, owner.ClientKey, StringComparison.Ordinal) &&
-           string.Equals(_ownerSessionId, owner.SessionId, StringComparison.Ordinal);
+           string.Equals(_ownerSessionId, owner.ResourceSessionId, StringComparison.Ordinal);
 
     private void ClearOwnerLease_NoLock()
     {

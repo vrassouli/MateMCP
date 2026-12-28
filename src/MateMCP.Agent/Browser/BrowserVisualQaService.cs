@@ -50,7 +50,7 @@ public sealed record VisualCompareResult(
     IReadOnlyList<VisualDiffRegion> Regions);
 
 internal sealed record VisualPixelBuffer(int Width, int Height, byte[] Rgba);
-internal sealed record StoredVisualCapture(VisualCaptureMetadata Metadata, byte[] PngBytes, VisualPixelBuffer Pixels, string OwnerClientKey, string OwnerSessionId);
+internal sealed record StoredVisualCapture(VisualCaptureMetadata Metadata, byte[] PngBytes, VisualPixelBuffer Pixels, string OwnerClientKey, string? OwnerSessionId);
 
 public sealed class BrowserVisualQaService
 {
@@ -130,7 +130,7 @@ public sealed class BrowserVisualQaService
             masks.Count,
             state.Snapshot);
         var owner = AgentRequestContextAccessor.Ambient ?? AgentRequestContext.Local(null);
-        _captures[id] = new StoredVisualCapture(metadata, state.Screenshot.Bytes, pixels, owner.ClientKey, owner.SessionId);
+        _captures[id] = new StoredVisualCapture(metadata, state.Screenshot.Bytes, pixels, owner.ClientKey, owner.ResourceSessionId);
         EnforceBound();
         return new VisualCaptureResult(metadata, state.Screenshot.Bytes, state.Screenshot.MimeType);
     }
@@ -200,9 +200,9 @@ public sealed class BrowserVisualQaService
         return capture;
     }
 
-    internal static bool IsOwner(string clientKey, string sessionId, AgentRequestContext owner)
+    internal static bool IsOwner(string clientKey, string? sessionId, AgentRequestContext owner)
         => string.Equals(clientKey, owner.ClientKey, StringComparison.Ordinal) &&
-           string.Equals(sessionId, owner.SessionId, StringComparison.Ordinal);
+           string.Equals(sessionId, owner.ResourceSessionId, StringComparison.Ordinal);
     private static IReadOnlyList<string> NormalizeMasks(IReadOnlyList<string>? masks)
     {
         if (masks is null || masks.Count == 0) return [];

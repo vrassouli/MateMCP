@@ -612,7 +612,7 @@ public sealed record RelayRequest(
             }
         }
 
-        return Guid.NewGuid().ToString("N");
+        return "relay-stateless-" + Guid.NewGuid().ToString("N");
     }
 }
 

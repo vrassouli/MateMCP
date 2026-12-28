@@ -22,7 +22,10 @@ public sealed class LogicalSessionIdentityTests
         Assert.False(string.IsNullOrWhiteSpace(first.SessionId));
         Assert.False(string.IsNullOrWhiteSpace(second.SessionId));
         Assert.NotEqual(first.SessionId, second.SessionId);
-        Assert.Equal(32, first.SessionId.Length);
+        Assert.StartsWith("relay-stateless-", first.SessionId, StringComparison.Ordinal);
+        Assert.True(Guid.TryParseExact(first.SessionId["relay-stateless-".Length..], "N", out _));
+        var echoed = Request("r3", new() { ["Mcp-Session-Id"] = [first.SessionId] });
+        Assert.Equal(first.SessionId, echoed.SessionId);
     }
 
     [Fact]

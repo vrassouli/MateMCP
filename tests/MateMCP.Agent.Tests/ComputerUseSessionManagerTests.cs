@@ -37,6 +37,25 @@ public sealed class ComputerUseSessionManagerTests
         manager.EnsureAvailable(a);
     }
 
+    [Fact]
+    public void Stateless_relay_lease_continues_for_grant_and_rejects_other_grants_and_explicit_sessions()
+    {
+        using var temp = new TempComputerUseDirectory();
+        var manager = temp.CreateManager();
+        var first = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "relay-stateless-" + Guid.NewGuid().ToString("N"), "r1", "op1", true);
+        var next = first with { SessionId = "relay-stateless-" + Guid.NewGuid().ToString("N"), RequestId = "r2", OperationId = "op2" };
+        var otherGrant = next with { ClientKey = "mcp_gemini" };
+        var explicitSession = next with { SessionId = "explicit-session" };
+
+        var opened = manager.Touch("browser", "open", first);
+        Assert.Equal(opened.SessionId, manager.Touch("browser", "snapshot", next).SessionId);
+        Assert.Throws<InvalidOperationException>(() => manager.EnsureAvailable(otherGrant));
+        Assert.Throws<InvalidOperationException>(() => manager.EnsureAvailable(explicitSession));
+        Assert.Throws<UnauthorizedAccessException>(() => manager.Release(otherGrant));
+        manager.Release(next);
+        manager.EnsureAvailable(otherGrant);
+    }
+
     private sealed class TestClock : TimeProvider
     {
         private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
