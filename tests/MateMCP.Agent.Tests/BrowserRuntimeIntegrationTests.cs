@@ -76,10 +76,16 @@ public sealed class BrowserRuntimeIntegrationTests
             var opened = await browser.OpenAsync(server.Url, channel, timeout.Token);
             Assert.True(opened.Active);
 
-            var stalledOperation = browser.ClickAsync(
+            Task stalledOperation = browser.ClickAsync(
                 new BrowserSelector(Role: "button", Name: "Hang"),
                 CancellationToken.None);
             await Task.Delay(250);
+            if (stalledOperation.IsCompleted)
+            {
+                stalledOperation = browser.SnapshotAsync(cancellationToken: CancellationToken.None);
+                await Task.Delay(250);
+            }
+            Assert.False(stalledOperation.IsCompleted, "The test page did not stall a browser operation.");
 
             await browser.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
             var completed = await Task.WhenAny(stalledOperation, Task.Delay(TimeSpan.FromSeconds(5)));
