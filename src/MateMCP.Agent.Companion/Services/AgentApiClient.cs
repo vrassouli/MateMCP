@@ -23,6 +23,10 @@ public sealed class AgentApiClient : IDisposable
     public async Task<IReadOnlyList<CompanionProjectInfo>> GetProjectsAsync(CancellationToken ct = default)
         => await _http.GetFromJsonAsync<List<CompanionProjectInfo>>("projects", Json, ct) ?? [];
 
+    public async Task<DeviceApiKeyIssue> GetDeviceApiKeyAsync(string deviceId, CancellationToken ct = default)
+        => await _http.GetFromJsonAsync<DeviceApiKeyIssue>($"devices/{Uri.EscapeDataString(deviceId)}/api-key", Json, ct)
+            ?? throw new InvalidOperationException("The Agent returned an empty API-key response.");
+
     public async Task<DeviceApiKeyIssue> CreateDeviceApiKeyAsync(string deviceId, CancellationToken ct = default)
         => await SendDeviceApiKeyIssueAsync($"devices/{Uri.EscapeDataString(deviceId)}/api-key", ct);
 

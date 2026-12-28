@@ -22,6 +22,7 @@ public sealed class DeviceManagementEndpointsSqliteTests
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton(new MateMCP.Api.Security.AgentApiKeyProtection(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider()));
         builder.Services.AddDbContext<ControlPlaneDbContext>(options => options.UseSqlite(connection));
 
         await using var app = builder.Build();
@@ -88,6 +89,7 @@ public sealed class DeviceManagementEndpointsSqliteTests
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton(new MateMCP.Api.Security.AgentApiKeyProtection(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider()));
         builder.Services.AddDbContext<ControlPlaneDbContext>(options => options.UseSqlite(connection));
 
         await using var app = builder.Build();

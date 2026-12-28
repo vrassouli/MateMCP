@@ -5,7 +5,7 @@ namespace MateMCP.Agent.Tests;
 public sealed class CompanionInteractionRegressionTests
 {
     [Fact]
-    public void Companion_exposes_one_time_per_device_api_key_link_management_without_persisting_the_secret()
+    public void Companion_exposes_recoverable_per_device_api_key_link_management_without_persisting_the_secret()
     {
         var root = FindRepositoryRoot();
         var devicesPanel = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "DevicesPanel.razor"));
@@ -28,7 +28,15 @@ public sealed class CompanionInteractionRegressionTests
         Assert.Contains("OnIssued=\"OnApiKeyIssuedAsync\"", devicesPanel, StringComparison.Ordinal);
         Assert.Contains("_snapshot.ApplyIssuedKey(issue);", devicesPanel, StringComparison.Ordinal);
         Assert.Contains("Clipboard.Default.SetTextAsync(IssuedUrl)", apiKeyPanel, StringComparison.Ordinal);
-        Assert.Contains("The secret is shown only when a key is created or renewed.", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Your active API link is available from devices enrolled to your account.", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Api.GetDeviceApiKeyAsync(deviceId)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Device.ApiKeyRecoverable", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("devices.GetApiKeyAsync(deviceId, ct)", agentProgram, StringComparison.Ordinal);
+        Assert.Contains("GetDeviceApiKeyAsync", companionClient, StringComparison.Ordinal);
+        Assert.Contains("generation == RecoveryGeneration", apiKeyPanel, StringComparison.Ordinal);
+        var css = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "wwwroot", "css", "app.css"));
+        Assert.Contains("background: var(--colorNeutralBackground2, Canvas);", css, StringComparison.Ordinal);
+        Assert.Contains("color: var(--colorNeutralForeground1, CanvasText);", css, StringComparison.Ordinal);
         Assert.DoesNotContain("localStorage", apiKeyPanel, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("sessionStorage", apiKeyPanel, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("CreateApiKeyAsync", deviceService, StringComparison.Ordinal);

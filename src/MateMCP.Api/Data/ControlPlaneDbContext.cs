@@ -113,6 +113,7 @@ public sealed class AgentApiKey
     public AgentDevice? AgentDevice { get; set; }
     public required string KeyId { get; set; }
     public required string KeyHash { get; set; }
+    public string? ProtectedKey { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? LastUsedAt { get; set; }
     public DateTimeOffset? RevokedAt { get; set; }

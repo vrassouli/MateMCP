@@ -19,6 +19,7 @@ public static class AgentApiKeyRevocation
             return;
 
         apiKey.RevokedAt = DateTimeOffset.UtcNow;
+        apiKey.ProtectedKey = null;
         db.AuditEvents.Add(new AuditEvent
         {
             UserId = userId,
