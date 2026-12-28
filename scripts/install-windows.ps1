@@ -38,24 +38,171 @@ $ConfigureMode = Join-Path $Target 'configure-agent-mode-windows.ps1'
 if (-not (Test-Path (Join-Path $Source 'MateMCP.Agent.exe'))) { throw "MateMCP payload not found at: $Source" }
 
 New-Item -ItemType Directory -Force -Path $Target, $Bin | Out-Null
-$agentProcesses = @(Get-Process 'MateMCP.Agent' -ErrorAction SilentlyContinue)
-$agentProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
-$stopDeadline = [DateTime]::UtcNow.AddSeconds(10)
-while (Get-Process 'MateMCP.Agent' -ErrorAction SilentlyContinue) {
-    if ([DateTime]::UtcNow -ge $stopDeadline) { throw 'MateMCP Agent did not stop before payload replacement.' }
-    Start-Sleep -Milliseconds 100
+# Agent and Companion intentionally share the MateMCP root. The Companion
+# installer owns replacement of its subtree and its shortcuts.
+$PreserveNames = @('bin', 'Companion', 'uninstall-desktop-windows.ps1')
+$ProcessSnapshot = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
+$ProcessById = @{}
+foreach ($entry in $ProcessSnapshot) {
+    $ProcessById[[int]$entry.ProcessId] = $entry
 }
 
-# Agent and Companion intentionally share the MateMCP root. During an Agent-only
-# upgrade the Companion may still be running (for example after the user clicks
-# Update now). Never remove the Companion subtree from here: doing so can fail on
-# locked binaries and leave the Desktop installation half-removed. The Companion
-# installer owns replacement of that subtree and its shortcuts.
-$PreserveNames = @('bin', 'Companion', 'uninstall-desktop-windows.ps1')
-Get-ChildItem $Target -Force |
-    Where-Object { $PreserveNames -notcontains $_.Name } |
-    Remove-Item -Recurse -Force
-Copy-Item (Join-Path $Source '*') $Target -Recurse -Force
+function Get-AgentDescendantProcessIds {
+    param(
+        [int]$RootProcessId,
+        [object[]]$Snapshot
+    )
+
+    $pending = [System.Collections.Generic.Queue[int]]::new()
+    $descendants = [System.Collections.Generic.List[int]]::new()
+    $pending.Enqueue($RootProcessId)
+
+    while ($pending.Count -gt 0) {
+        $parentId = $pending.Dequeue()
+        foreach ($child in $Snapshot) {
+            if ([int]$child.ParentProcessId -ne $parentId) { continue }
+
+            $childId = [int]$child.ProcessId
+            if ($descendants.Contains($childId)) { continue }
+
+            $descendants.Add($childId)
+            $pending.Enqueue($childId)
+        }
+    }
+
+    return $descendants.ToArray()
+}
+
+$targetPrefix = [IO.Path]::GetFullPath($Target).TrimEnd('\') + '\'
+$companionPrefix = [IO.Path]::GetFullPath((Join-Path $Target 'Companion')).TrimEnd('\') + '\'
+$agentProcesses = @($ProcessSnapshot | Where-Object {
+    $_.Name -eq 'MateMCP.Agent.exe' -and
+        $_.ExecutablePath -and
+        $_.ExecutablePath.StartsWith($targetPrefix, [StringComparison]::OrdinalIgnoreCase)
+})
+foreach ($agentProcess in $agentProcesses) {
+    # Refuse self-update from an Agent-owned shell: killing that process tree
+    # would terminate this installer before it can finish.
+    $ancestorId = $PID
+    $visited = [System.Collections.Generic.HashSet[int]]::new()
+    while ($ProcessById.ContainsKey($ancestorId) -and $visited.Add($ancestorId)) {
+        $parentId = [int]$ProcessById[$ancestorId].ParentProcessId
+        if ($parentId -eq [int]$agentProcess.ProcessId) {
+            throw 'The installer was launched from a MateMCP Agent shell. Run it from a separate Windows terminal or use Companion Update now.'
+        }
+        $ancestorId = $parentId
+    }
+}
+
+# Stop the Agent and its complete child process tree. Killing only the Agent
+# leaves shell/PTY descendants alive; those processes can keep payload files
+# such as arm64/OpenConsole.exe locked during replacement.
+$processIdsToStop = [System.Collections.Generic.HashSet[int]]::new()
+foreach ($agentProcess in $agentProcesses) {
+    $agentProcessId = [int]$agentProcess.ProcessId
+    $null = $processIdsToStop.Add($agentProcessId)
+    foreach ($descendantId in (Get-AgentDescendantProcessIds -RootProcessId $agentProcessId -Snapshot $ProcessSnapshot)) {
+        $null = $processIdsToStop.Add([int]$descendantId)
+    }
+}
+
+# Also catch orphaned helper processes whose parent Agent has already exited.
+$payloadProcesses = @($ProcessSnapshot | Where-Object {
+    $executablePath = $_.ExecutablePath
+    $executablePath -and
+        $executablePath.StartsWith($targetPrefix, [StringComparison]::OrdinalIgnoreCase) -and
+        -not $executablePath.StartsWith($companionPrefix, [StringComparison]::OrdinalIgnoreCase)
+})
+foreach ($payloadProcess in $payloadProcesses) {
+    $null = $processIdsToStop.Add([int]$payloadProcess.ProcessId)
+}
+
+$taskkillPath = Join-Path $env:WINDIR 'System32\taskkill.exe'
+foreach ($agentProcess in $agentProcesses) {
+    & $taskkillPath /PID $agentProcess.ProcessId /T /F *> $null
+}
+foreach ($payloadProcess in $payloadProcesses) {
+    if (Get-Process -Id $payloadProcess.ProcessId -ErrorAction SilentlyContinue) {
+        & $taskkillPath /PID $payloadProcess.ProcessId /T /F *> $null
+    }
+}
+
+$stopDeadline = [DateTime]::UtcNow.AddSeconds(15)
+while ([DateTime]::UtcNow -lt $stopDeadline) {
+    $remainingProcesses = @($processIdsToStop | Where-Object {
+        Get-Process -Id $_ -ErrorAction SilentlyContinue
+    })
+    if ($remainingProcesses.Count -eq 0) { break }
+    Start-Sleep -Milliseconds 100
+}
+$remainingProcesses = @($processIdsToStop | Where-Object {
+    Get-Process -Id $_ -ErrorAction SilentlyContinue
+})
+if ($remainingProcesses.Count -gt 0) {
+    throw 'MateMCP Agent process tree did not stop before payload replacement.'
+}
+
+# Move the previous payload to a same-volume backup before copying the new one.
+# If any file is still locked/inaccessible, the move fails and the old payload
+# is restored instead of being partially deleted.
+$AgentPayloadBackup = Join-Path (Split-Path $Target -Parent) ('MateMCP-AgentBackup-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $AgentPayloadBackup | Out-Null
+$AgentPayloadItems = @(Get-ChildItem $Target -Force | Where-Object {
+    $PreserveNames -notcontains $_.Name
+})
+$AllOldPayloadMoved = $false
+try {
+    foreach ($item in $AgentPayloadItems) {
+        Move-Item -LiteralPath $item.FullName -Destination $AgentPayloadBackup -ErrorAction Stop
+    }
+
+    $AllOldPayloadMoved = $true
+    Copy-Item (Join-Path $Source '*') $Target -Recurse -Force -ErrorAction Stop
+}
+catch {
+    $replacementError = $_
+    try {
+        if ($AllOldPayloadMoved) {
+            Get-ChildItem $Target -Force |
+                Where-Object { $PreserveNames -notcontains $_.Name } |
+                Remove-Item -Recurse -Force -ErrorAction Stop
+        }
+
+        Get-ChildItem $AgentPayloadBackup -Force | ForEach-Object {
+            $backupItem = $_
+            $destination = Join-Path $Target $backupItem.Name
+
+            if (Test-Path -LiteralPath $destination) {
+                $destinationItem = Get-Item -LiteralPath $destination -Force
+                if ($backupItem.PSIsContainer -and $destinationItem.PSIsContainer) {
+                    $backupChildren = @(Get-ChildItem $backupItem.FullName -Force)
+                    if ($backupChildren.Count -gt 0) {
+                        Copy-Item -Path (Join-Path $backupItem.FullName '*') -Destination $destination -Recurse -Force -ErrorAction Stop
+                    }
+                    Remove-Item -LiteralPath $backupItem.FullName -Recurse -Force -ErrorAction Stop
+                }
+                elseif (-not $backupItem.PSIsContainer -and -not $destinationItem.PSIsContainer) {
+                    # A failed directory move can leave the original item in place
+                    # and a partial duplicate in the backup. Restore the backup copy.
+                    Copy-Item -LiteralPath $backupItem.FullName -Destination $destination -Force -ErrorAction Stop
+                    Remove-Item -LiteralPath $backupItem.FullName -Force -ErrorAction Stop
+                }
+                else {
+                    throw "Cannot restore '$($backupItem.Name)' because the destination already exists with a different item type."
+                }
+            }
+            else {
+                Move-Item -LiteralPath $backupItem.FullName -Destination $Target -ErrorAction Stop
+            }
+        }
+    }
+    catch {
+        throw "Agent payload replacement failed: $($replacementError.Exception.Message). Automatic rollback failed: $($_.Exception.Message). Previous payload backup retained at '$AgentPayloadBackup'."
+    }
+
+    Remove-Item $AgentPayloadBackup -Recurse -Force -ErrorAction SilentlyContinue
+    throw $replacementError
+}
 
 @"
 @echo off
@@ -103,4 +250,8 @@ Write-Host 'The matemcp command is now available in this installer process and i
 if (-not $NoStart) {
     & $ConfigureMode -Mode $AgentMode
     Write-Host 'MateMCP Agent started in the configured background mode.'
+}
+
+if (Test-Path $AgentPayloadBackup) {
+    Remove-Item -LiteralPath $AgentPayloadBackup -Recurse -Force -ErrorAction SilentlyContinue
 }

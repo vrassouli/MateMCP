@@ -140,8 +140,29 @@ public sealed class DesktopUpdateCompatibilityTests
 
         var windowsInstaller = File.ReadAllText(Path.Combine(root, "scripts", "install-windows.ps1"));
         Assert.Contains("did not stop before payload replacement", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("Get-AgentDescendantProcessIds", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("taskkill.exe", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("StartsWith($targetPrefix", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("/T /F", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("launched from a MateMCP Agent shell", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("MateMCP-AgentBackup-", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("Automatic rollback failed", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("Copy-Item -Path (Join-Path $backupItem.FullName '*')", windowsInstaller, StringComparison.Ordinal);
         Assert.True(windowsInstaller.IndexOf("$stopDeadline", StringComparison.Ordinal)
             < windowsInstaller.IndexOf("Get-ChildItem $Target", StringComparison.Ordinal));
+        Assert.True(windowsInstaller.IndexOf("Move-Item -LiteralPath $item.FullName -Destination $AgentPayloadBackup", StringComparison.Ordinal)
+            < windowsInstaller.IndexOf("Copy-Item (Join-Path $Source '*') $Target", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Windows_desktop_updater_persists_failure_details_to_the_update_log()
+    {
+        var root = FindRepositoryRoot();
+        var updater = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Services", "DesktopUpdateService.cs"));
+
+        Assert.Contains("$failureDetails = $_.Exception.Message", updater, StringComparison.Ordinal);
+        Assert.Contains("[IO.File]::AppendAllText($Log", updater, StringComparison.Ordinal);
+        Assert.Contains("Desktop update installation failed: $failureDetails", updater, StringComparison.Ordinal);
     }
 
     private static string FindRepositoryRoot()

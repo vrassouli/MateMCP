@@ -542,8 +542,13 @@ try {
     if (Test-Path $Companion) { Start-Process -FilePath $Companion -WorkingDirectory (Split-Path $Companion) }
 }
 catch {
-    New-Item -ItemType Directory -Force -Path (Split-Path $Failure) | Out-Null
-    [IO.File]::WriteAllText($Failure, "Desktop update installation failed: $($_.Exception.Message). See $Log for details.")
+    $failureDetails = $_.Exception.Message
+    New-Item -ItemType Directory -Force -Path (Split-Path $Failure), $LogRoot | Out-Null
+    try {
+        $logEntry = "[{0:O}] Desktop update installation failed: {1}{2}" -f [DateTimeOffset]::Now, $failureDetails, [Environment]::NewLine
+        [IO.File]::AppendAllText($Log, $logEntry, [System.Text.UTF8Encoding]::new($false))
+    } catch { }
+    [IO.File]::WriteAllText($Failure, "Desktop update installation failed: $failureDetails. See $Log for details.")
     $AgentMode = if ((Test-Path $ModeFile) -and ((Get-Content $ModeFile -Raw).Trim() -eq 'Elevated')) { 'Elevated' } else { 'Normal' }
     if ($AgentMode -eq 'Elevated') { & schtasks.exe /Run /TN $TaskName *> $null }
     elseif (Test-Path $HiddenLauncher) { Start-Process -FilePath $WScript -ArgumentList "`"$HiddenLauncher`"" -ErrorAction SilentlyContinue }
