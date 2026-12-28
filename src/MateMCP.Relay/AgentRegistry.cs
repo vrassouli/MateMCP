@@ -597,22 +597,28 @@ public sealed record RelayRequest(
     string? ClientName = null)
 {
     public string SessionId { get; init; } = ResolveSessionId(Headers);
+    public bool HasVerifiedGrant { get; init; }
 
-    private static string ResolveSessionId(Dictionary<string, string[]> headers)
+    // Only the authenticated OAuth path may opt into grant-scoped resource ownership.
+    // Without a verified grant, a reserved marker supplied by the caller is normalized
+    // like any other unsupported session identifier, never promoted to grant scope.
+    internal static string ResolveSessionId(Dictionary<string, string[]> headers, bool hasVerifiedGrant = false)
     {
         if (headers.TryGetValue("Mcp-Session-Id", out var values))
         {
             var supplied = values.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x))?.Trim();
             if (!string.IsNullOrWhiteSpace(supplied))
             {
-                if (supplied.Length <= 128 && supplied.All(ch => ch is >= (char)0x21 and <= (char)0x7e))
+                if (supplied.Length <= 128 &&
+                    supplied.All(ch => ch is >= (char)0x21 and <= (char)0x7e) &&
+                    (hasVerifiedGrant || !supplied.StartsWith("relay-stateless-", StringComparison.Ordinal)))
                     return supplied;
 
                 return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(supplied))).ToLowerInvariant();
             }
         }
 
-        return "relay-stateless-" + Guid.NewGuid().ToString("N");
+        return (hasVerifiedGrant ? "relay-stateless-" : string.Empty) + Guid.NewGuid().ToString("N");
     }
 }
 

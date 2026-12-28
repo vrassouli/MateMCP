@@ -146,6 +146,7 @@ internal sealed record RelayRequest(
     string? ClientName = null)
 {
     public string SessionId { get; init; } = ResolveSessionId(Headers);
+    public bool HasVerifiedGrant { get; init; }
 
     private static string ResolveSessionId(Dictionary<string, string[]> headers)
     {

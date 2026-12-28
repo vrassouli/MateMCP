@@ -12,6 +12,8 @@ public sealed class McpClientIdentityTests
         var second = McpClientIdentity.FromPrincipal(Principal("chatgpt-client", "grant-1", "ChatGPT"));
 
         Assert.Equal(first.ClientKey, second.ClientKey);
+        Assert.True(first.HasVerifiedGrant);
+        Assert.True(second.HasVerifiedGrant);
         Assert.Equal("ChatGPT", first.ClientName);
     }
 
@@ -32,7 +34,20 @@ public sealed class McpClientIdentityTests
     public void Client_supplied_internal_context_headers_are_reserved()
     {
         Assert.True(McpClientIdentity.IsReservedHeader("X-MateMCP-Client-Key"));
+        Assert.True(McpClientIdentity.IsReservedHeader("X-MateMCP-Verified-Grant"));
         Assert.True(McpClientIdentity.IsReservedHeader("X-MateMCP-Context-Signature"));
+    }
+
+    [Fact]
+    public void Api_key_and_legacy_principals_do_not_have_verified_grant_identity()
+    {
+        var apiKey = McpClientIdentity.FromPrincipal(RelayApiKeyRequest.CreatePrincipal(
+            new RelayApiKeyAuthenticationResult("agent", "owner", ["mcp"])));
+        var legacy = McpClientIdentity.FromPrincipal(new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim("sub", "owner"), new Claim("client_id", "client")], "Bearer")));
+
+        Assert.False(apiKey.HasVerifiedGrant);
+        Assert.False(legacy.HasVerifiedGrant);
     }
 
     private static ClaimsPrincipal Principal(string clientId, string grantId, string clientName)

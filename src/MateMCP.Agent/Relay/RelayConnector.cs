@@ -308,7 +308,8 @@ public sealed class RelayConnector(
                 request.ClientName ?? "Legacy Relay client",
                 request.SessionId,
                 request.Id,
-                request.OperationId ?? request.Id);
+                request.OperationId ?? request.Id,
+                request.HasVerifiedGrant);
 
             using var upstream = await _http.SendAsync(message, HttpCompletionOption.ResponseContentRead, ct);
             var body = await upstream.Content.ReadAsByteArrayAsync(ct);

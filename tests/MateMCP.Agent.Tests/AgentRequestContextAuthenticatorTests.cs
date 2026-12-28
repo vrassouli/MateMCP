@@ -32,14 +32,16 @@ public sealed class AgentRequestContextAuthenticatorTests
         var authenticator = new AgentRequestContextAuthenticator();
         var session = "relay-stateless-" + Guid.NewGuid().ToString("N");
         using var message = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1/mcp");
-        authenticator.AddHeaders(message, "mcp_grant", "ChatGPT", session, "request-1", "operation-1");
+        authenticator.AddHeaders(message, "mcp_grant", "ChatGPT", session, "request-1", "operation-1", hasVerifiedGrant: true);
         var headers = new HeaderDictionary();
         foreach (var header in message.Headers)
             headers[header.Key] = header.Value.ToArray();
 
         Assert.True(authenticator.TryRead(headers, out var context));
         Assert.Equal(session, context.SessionId);
+        Assert.True(context.HasVerifiedGrant);
         Assert.Null(context.ResourceSessionId);
+        Assert.Equal(session, (context with { HasVerifiedGrant = false }).ResourceSessionId);
         var other = context with { SessionId = "relay-stateless-" + Guid.NewGuid().ToString("N") };
         Assert.Null(other.ResourceSessionId);
         Assert.NotEqual(context.SessionId, other.SessionId);
@@ -47,6 +49,20 @@ public sealed class AgentRequestContextAuthenticatorTests
         Assert.Equal(session, (context with { ClientKey = "legacy-relay" }).ResourceSessionId);
         Assert.Equal(session, (context with { IsRelayed = false }).ResourceSessionId);
         Assert.Equal("relay-stateless-invalid", (context with { SessionId = "relay-stateless-invalid" }).ResourceSessionId);
+
+        headers[AgentRequestContextAuthenticator.VerifiedGrantHeader] = "0";
+        Assert.False(authenticator.TryRead(headers, out _));
+
+        authenticator.AddHeaders(message, "mcp_grant", "ChatGPT", session, "request-2", "operation-2");
+        headers.Clear();
+        foreach (var header in message.Headers)
+            headers[header.Key] = header.Value.ToArray();
+
+        Assert.True(authenticator.TryRead(headers, out var legacy));
+        Assert.False(legacy.HasVerifiedGrant);
+        Assert.Equal(session, legacy.ResourceSessionId);
+        headers[AgentRequestContextAuthenticator.VerifiedGrantHeader] = "1";
+        Assert.False(authenticator.TryRead(headers, out _));
     }
 
     [Fact]

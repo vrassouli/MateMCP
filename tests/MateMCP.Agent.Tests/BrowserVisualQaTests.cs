@@ -43,7 +43,7 @@ public sealed class BrowserVisualQaTests
     [Fact]
     public void Stateless_captures_are_grant_scoped_not_transport_id_scoped()
     {
-        var owner = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "relay-stateless-" + Guid.NewGuid().ToString("N"), "r1", "op1", true);
+        var owner = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "relay-stateless-" + Guid.NewGuid().ToString("N"), "r1", "op1", true, HasVerifiedGrant: true);
         var next = owner with { SessionId = "relay-stateless-" + Guid.NewGuid().ToString("N") };
         Assert.True(BrowserVisualQaService.IsOwner(owner.ClientKey, owner.ResourceSessionId, next));
         Assert.False(BrowserVisualQaService.IsOwner(owner.ClientKey, owner.ResourceSessionId, next with { ClientKey = "mcp_gemini" }));

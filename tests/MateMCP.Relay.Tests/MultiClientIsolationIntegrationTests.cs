@@ -181,10 +181,15 @@ public sealed class MultiClientIsolationIntegrationTests
 
             var relayRequest = new global::MateMCP.Relay.RelayRequest(
                 requestId, "POST", "/mcp", headers, null, $"operation-{requestId}",
-                identity.ClientKey, identity.ClientName);
+                identity.ClientKey, identity.ClientName)
+            {
+                SessionId = global::MateMCP.Relay.RelayRequest.ResolveSessionId(headers, identity.HasVerifiedGrant),
+                HasVerifiedGrant = identity.HasVerifiedGrant
+            };
             var agentRequest = System.Text.Json.JsonSerializer.Deserialize<AgentRelayRequest>(
                 System.Text.Json.JsonSerializer.Serialize(relayRequest))!;
             Assert.Equal(relayRequest.SessionId, agentRequest.SessionId);
+            Assert.Equal(relayRequest.HasVerifiedGrant, agentRequest.HasVerifiedGrant);
 
             AgentRequestContext? observed = null;
             var bearer = new BearerTokenMiddleware(context =>
@@ -205,6 +210,7 @@ public sealed class MultiClientIsolationIntegrationTests
 
         Assert.NotEqual(first.SessionId, next.SessionId);
         Assert.Equal(first.ClientKey, next.ClientKey);
+        Assert.True(first.HasVerifiedGrant);
         Assert.Null(first.ResourceSessionId);
         Assert.Null(next.ResourceSessionId);
         Assert.Null(other.ResourceSessionId);
@@ -214,6 +220,16 @@ public sealed class MultiClientIsolationIntegrationTests
         var echoed = await Forward("chat-echoed", chatGpt, first.SessionId);
         Assert.Equal(first.SessionId, echoed.SessionId);
         Assert.Null(echoed.ResourceSessionId);
+
+        var apiKey = McpClientIdentity.FromPrincipal(RelayApiKeyRequest.CreatePrincipal(
+            new RelayApiKeyAuthenticationResult("agent", "owner", ["mcp"])));
+        var unscoped = await Forward("api-key", apiKey);
+        var forged = await Forward("api-key-marker", apiKey, first.SessionId);
+        Assert.False(apiKey.HasVerifiedGrant);
+        Assert.False(unscoped.HasVerifiedGrant);
+        Assert.Equal(unscoped.SessionId, unscoped.ResourceSessionId);
+        Assert.Equal(forged.SessionId, forged.ResourceSessionId);
+        Assert.NotEqual(first.SessionId, forged.SessionId);
     }
 
     private static McpClientIdentity CreateIdentity(string clientId, string grantId, string name)
@@ -253,7 +269,8 @@ public sealed class MultiClientIsolationIntegrationTests
             request.ClientName ?? "Legacy Relay client",
             request.SessionId,
             request.Id,
-            request.OperationId ?? request.Id);
+            request.OperationId ?? request.Id,
+            request.HasVerifiedGrant);
 
         var context = new DefaultHttpContext();
         context.Request.Path = "/mcp";

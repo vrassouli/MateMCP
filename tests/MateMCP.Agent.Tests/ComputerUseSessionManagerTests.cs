@@ -42,7 +42,7 @@ public sealed class ComputerUseSessionManagerTests
     {
         using var temp = new TempComputerUseDirectory();
         var manager = temp.CreateManager();
-        var first = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "relay-stateless-" + Guid.NewGuid().ToString("N"), "r1", "op1", true);
+        var first = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "relay-stateless-" + Guid.NewGuid().ToString("N"), "r1", "op1", true, HasVerifiedGrant: true);
         var next = first with { SessionId = "relay-stateless-" + Guid.NewGuid().ToString("N"), RequestId = "r2", OperationId = "op2" };
         var otherGrant = next with { ClientKey = "mcp_gemini" };
         var explicitSession = next with { SessionId = "explicit-session" };

@@ -281,7 +281,7 @@ public sealed class InteractiveShellTests
     public async Task Stateless_relay_shell_continues_across_transport_ids_but_not_grants_or_explicit_sessions()
     {
         await using var manager = CreateManager();
-        var first = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "relay-stateless-" + Guid.NewGuid().ToString("N"), "r1", "op1", true);
+        var first = new AgentRequestContext("mcp_chatgpt", "ChatGPT", "relay-stateless-" + Guid.NewGuid().ToString("N"), "r1", "op1", true, HasVerifiedGrant: true);
         var next = first with { SessionId = "relay-stateless-" + Guid.NewGuid().ToString("N"), RequestId = "r2", OperationId = "op2" };
         var otherGrant = next with { ClientKey = "mcp_gemini", ClientName = "Gemini" };
         var explicitSession = next with { SessionId = "explicit-session" };
