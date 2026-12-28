@@ -141,8 +141,11 @@ public sealed class DesktopUpdateCompatibilityTests
         var windowsInstaller = File.ReadAllText(Path.Combine(root, "scripts", "install-windows.ps1"));
         Assert.Contains("did not stop before payload replacement", windowsInstaller, StringComparison.Ordinal);
         Assert.Contains("Get-AgentDescendantProcessIds", windowsInstaller, StringComparison.Ordinal);
-        Assert.Contains("Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue", windowsInstaller, StringComparison.Ordinal);
-        Assert.DoesNotContain("taskkill.exe", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("function Stop-ProcessTreeBestEffort", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("$ErrorActionPreference = 'Continue'", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("& $taskkillPath /PID $ProcessId /T /F", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("Stop-ProcessTreeBestEffort -ProcessId ([int]$agentProcess.ProcessId)", windowsInstaller, StringComparison.Ordinal);
+        Assert.Contains("verification loop below still fails", windowsInstaller, StringComparison.Ordinal);
         Assert.Contains("StartsWith($targetPrefix", windowsInstaller, StringComparison.Ordinal);
         Assert.Contains("launched from a MateMCP Agent shell", windowsInstaller, StringComparison.Ordinal);
         Assert.Contains("MateMCP-AgentBackup-", windowsInstaller, StringComparison.Ordinal);

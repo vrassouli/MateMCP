@@ -117,11 +117,33 @@ foreach ($payloadProcess in $payloadProcesses) {
     $null = $processIdsToStop.Add([int]$payloadProcess.ProcessId)
 }
 
-# The process snapshot can become stale while a process exits naturally.
-# Stop-Process tolerates that race; the verification loop below still fails
-# if any process from the original Agent tree remains alive.
-foreach ($processId in $processIdsToStop) {
-    Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
+$taskkillPath = Join-Path $env:WINDIR 'System32\taskkill.exe'
+function Stop-ProcessTreeBestEffort {
+    param([int]$ProcessId)
+
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        # A process may exit between the snapshot/Get-Process check and taskkill.
+        # Treat that race as benign; the verification loop below still fails
+        # if any process from the original Agent tree remains alive.
+        $ErrorActionPreference = 'Continue'
+        & $taskkillPath /PID $ProcessId /T /F *> $null
+    }
+    catch {
+        # Process termination is verified against the captured PIDs below.
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+}
+
+foreach ($agentProcess in $agentProcesses) {
+    Stop-ProcessTreeBestEffort -ProcessId ([int]$agentProcess.ProcessId)
+}
+foreach ($payloadProcess in $payloadProcesses) {
+    if (Get-Process -Id $payloadProcess.ProcessId -ErrorAction SilentlyContinue) {
+        Stop-ProcessTreeBestEffort -ProcessId ([int]$payloadProcess.ProcessId)
+    }
 }
 
 $stopDeadline = [DateTime]::UtcNow.AddSeconds(15)
