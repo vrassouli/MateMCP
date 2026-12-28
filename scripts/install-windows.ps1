@@ -117,14 +117,11 @@ foreach ($payloadProcess in $payloadProcesses) {
     $null = $processIdsToStop.Add([int]$payloadProcess.ProcessId)
 }
 
-$taskkillPath = Join-Path $env:WINDIR 'System32\taskkill.exe'
-foreach ($agentProcess in $agentProcesses) {
-    & $taskkillPath /PID $agentProcess.ProcessId /T /F *> $null
-}
-foreach ($payloadProcess in $payloadProcesses) {
-    if (Get-Process -Id $payloadProcess.ProcessId -ErrorAction SilentlyContinue) {
-        & $taskkillPath /PID $payloadProcess.ProcessId /T /F *> $null
-    }
+# The process snapshot can become stale while a process exits naturally.
+# Stop-Process tolerates that race; the verification loop below still fails
+# if any process from the original Agent tree remains alive.
+foreach ($processId in $processIdsToStop) {
+    Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
 }
 
 $stopDeadline = [DateTime]::UtcNow.AddSeconds(15)
