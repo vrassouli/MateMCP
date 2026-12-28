@@ -10,11 +10,12 @@ public sealed class RelayApiKeyRequestTests
     {
         var root = FindRepositoryRoot();
         var relayProgram = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Relay", "Program.cs"));
+        var forwardedHeadersConfiguration = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Relay", "RelayForwardedHeadersConfiguration.cs"));
         var nginx = File.ReadAllText(Path.Combine(root, "deploy", "relay", "nginx.example.conf"));
         var apiKeyAuthenticator = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Relay", "RelayApiKeyAuthenticator.cs"));
 
         Assert.Contains("app.UseForwardedHeaders();", relayProgram, StringComparison.Ordinal);
-        Assert.Contains("forwarded.KnownProxies.Add(parsed)", relayProgram, StringComparison.Ordinal);
+        Assert.Contains("forwarded.KnownProxies.Add(parsed)", forwardedHeadersConfiguration, StringComparison.Ordinal);
         Assert.Contains("!context.Request.IsHttps", apiKeyAuthenticator, StringComparison.Ordinal);
         Assert.Contains("TokenLimit = 300", relayProgram, StringComparison.Ordinal);
         Assert.Contains("Referrer-Policy", relayProgram, StringComparison.Ordinal);

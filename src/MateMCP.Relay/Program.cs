@@ -22,16 +22,7 @@ builder.Services.AddHostedService<AgentPresenceLeaseService>();
 builder.Services.AddHostedService<RelayRuntimeLimitsSyncService>();
 builder.Services.AddHttpClient("control-plane", client => client.BaseAddress = new Uri((builder.Configuration["Relay:ControlPlaneUrl"] ?? "https://api.matemcp.com").TrimEnd('/') + "/"));
 builder.Services.Configure<ForwardedHeadersOptions>(forwarded =>
-{
-    forwarded.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    forwarded.ForwardLimit = 1;
-    forwarded.KnownProxies.Clear();
-    forwarded.KnownIPNetworks.Clear();
-    var trustedProxyAddresses = builder.Configuration.GetSection("Relay:TrustedProxyAddresses").Get<string[]>() ?? ["127.0.0.1", "::1"];
-    foreach (var address in trustedProxyAddresses)
-        if (IPAddress.TryParse(address, out var parsed))
-            forwarded.KnownProxies.Add(parsed);
-});
+    RelayForwardedHeadersConfiguration.Configure(forwarded, builder.Configuration));
 
 builder.Services.AddRateLimiter(rateLimiter =>
 {
