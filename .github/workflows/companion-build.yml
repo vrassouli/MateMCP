@@ -257,7 +257,9 @@ jobs:
           if ($null -eq $functionAst) { throw 'Race-tolerant process-tree termination helper is missing.' }
           $taskkillPath = Join-Path $env:WINDIR 'System32\taskkill.exe'
           . ([scriptblock]::Create($functionAst.Extent.Text))
-          Stop-ProcessTreeBestEffort -ProcessId 2147483647
+          $missingPid = [int]::MaxValue
+          while (Get-Process -Id $missingPid -ErrorAction SilentlyContinue) { $missingPid-- }
+          Stop-ProcessTreeBestEffort -ProcessId $missingPid
           & package/install-desktop-windows.ps1 -NoStart
           $root = Join-Path $env:LOCALAPPDATA 'MateMCP'
           $startup = [Environment]::GetFolderPath('Startup')
