@@ -125,9 +125,15 @@ public sealed class InteractiveShellTests
     {
         await using var manager = CreateManager(idleSeconds: 1, lifetimeSeconds: 30);
         var started = await manager.StartAsync(WaitingCommand(), WorkingDirectory(), CancellationToken.None);
-        await Task.Delay(1600);
-        Assert.Throws<KeyNotFoundException>(() => manager.Read(started.SessionId, 0));
+        // PTY startup output can arrive after StartAsync returns and legitimately
+        // refresh LastTouched. Verify timer-driven cleanup within a bounded window
+        // instead of assuming startup is finished before a fixed delay.
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (manager.ActiveSessionCount != 0 && DateTimeOffset.UtcNow < deadline)
+            await Task.Delay(100);
+
         Assert.Equal(0, manager.ActiveSessionCount);
+        Assert.Throws<KeyNotFoundException>(() => manager.Read(started.SessionId, 0));
     }
 
     [Fact]
