@@ -32,6 +32,14 @@ public sealed class RelayApiKeyRequestTests
     }
 
     [Fact]
+    public void Relay_suppresses_framework_request_logs_that_include_full_urls()
+    {
+        var root = FindRepositoryRoot();
+        var relayProgram = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Relay", "Program.cs"));
+
+        Assert.Contains("RelayLoggingConfiguration.Configure(builder.Logging)", relayProgram, StringComparison.Ordinal);
+    }
+    [Fact]
     public void OAuth_protected_resource_metadata_is_not_advertised_for_the_origin_root()
     {
         var root = FindRepositoryRoot();
