@@ -129,14 +129,9 @@ app.MapGet("/health", () => Results.Ok(new
     startedAt = relayInstance.StartedAt
 }));
 
-app.MapGet("/.well-known/oauth-protected-resource", () => Results.Ok(new
-{
-    resource = publicBaseUrl,
-    authorization_servers = new[] { authorizationServerIssuer },
-    scopes_supported = options.OAuthScopes,
-    bearer_methods_supported = new[] { "header" },
-    resource_documentation = "https://github.com/vrassouli/MateMCP"
-}));
+// OAuth protected-resource metadata is published only for actual MCP resources (/mcp and /mcp/{deviceId}).
+// The origin root is not an MCP resource. Leaving it unmapped prevents discovery clients from falling back
+// to a misleading root resource when an API-key-only route has no OAuth metadata.
 
 app.MapGet("/.well-known/oauth-protected-resource/mcp", () => Results.Ok(new
 {

@@ -6,6 +6,7 @@ MateMCP is a macOS-first local Agent connected through a Relay and OAuth Control
 
 - Project roots are configured by the user and enforced by MateMCP's own path resolver.
 - MCP Roots are not treated as an authorization mechanism.
+- OAuth protected-resource metadata is published only for actual MCP resources (`/mcp` and `/mcp/{agentId}`). The Relay origin root does not advertise OAuth metadata; this prevents OAuth clients from falling back to the origin root when an API-key-only route has no OAuth metadata.
 - Remote `/mcp/{agentId}` URLs support OAuth tokens bound to the exact Agent resource and legacy per-Agent API-key query links. Companion-issued API-key links use `/mcp/{agentId}/api-key?api_key=...`, a dedicated route that does not issue OAuth challenges or advertise OAuth protected-resource metadata. When `api_key` is present on a legacy route, it selects API-key authentication; any accompanying Bearer header is ignored. In both cases, Control Plane validates the key against the requested Agent, and invalid keys never fall back to OAuth.
 - The public `/mcp` endpoint is additive: OAuth selects one active Agent owned by the authenticated account, then binds the token to that Agent and the stable `/mcp` audience. Relay routing uses only the token's `agent_id` claim; request arguments cannot choose an Agent.
 - Legacy `/mcp/{agentId}` URLs remain supported with their original per-Agent audience and token/path equality checks.

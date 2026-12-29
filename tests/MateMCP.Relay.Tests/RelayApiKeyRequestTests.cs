@@ -31,6 +31,17 @@ public sealed class RelayApiKeyRequestTests
         Assert.DoesNotContain("$request ", nginx, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void OAuth_protected_resource_metadata_is_not_advertised_for_the_origin_root()
+    {
+        var root = FindRepositoryRoot();
+        var relayProgram = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Relay", "Program.cs"));
+
+        Assert.DoesNotContain("app.MapGet(\"/.well-known/oauth-protected-resource\"", relayProgram, StringComparison.Ordinal);
+        Assert.Contains("app.MapGet(\"/.well-known/oauth-protected-resource/mcp\"", relayProgram, StringComparison.Ordinal);
+        Assert.Contains("app.MapGet(\"/.well-known/oauth-protected-resource/mcp/{deviceId}\"", relayProgram, StringComparison.Ordinal);
+    }
+
     private static string FindRepositoryRoot()
     {
         var current = new DirectoryInfo(AppContext.BaseDirectory);
