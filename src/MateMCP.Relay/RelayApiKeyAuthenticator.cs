@@ -35,8 +35,10 @@ public static class RelayApiKeyAuthenticator
         if (string.IsNullOrWhiteSpace(deviceId))
             return Unauthorized("api_key_requires_device_endpoint");
 
-        if (!string.IsNullOrEmpty(context.Request.Headers.Authorization))
-            return Unauthorized("multiple_credentials_supplied");
+        // The explicit API-key query parameter selects API-key authentication.
+        // Some MCP clients also attach a Bearer header after OAuth discovery;
+        // ignore that header and validate the API key as the sole credential.
+        // The Relay never forwards Authorization to the Agent.
 
         if (!RelayApiKeyRequest.TryReadApiKey(context.Request, out var apiKey))
             return Unauthorized("invalid_api_key_parameter");

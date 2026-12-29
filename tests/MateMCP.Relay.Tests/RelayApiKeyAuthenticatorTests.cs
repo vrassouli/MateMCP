@@ -65,8 +65,10 @@ public sealed class RelayApiKeyAuthenticatorTests
     public async Task Invalid_or_revoked_key_is_rejected_by_control_plane_without_principal()
     {
         var handler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)));
+        var invalidKeyContext = SecureRequest($"?api_key={Uri.EscapeDataString(ApiKey)}");
+        invalidKeyContext.Request.Headers.Authorization = "Bearer oauth-token";
         var result = await RelayApiKeyAuthenticator.AuthenticateAsync(
-            SecureRequest($"?api_key={Uri.EscapeDataString(ApiKey)}"),
+            invalidKeyContext,
             "agt_target",
             new StubClientFactory(handler),
             new RelayOptions { InternalApiKey = "internal-key" },
@@ -102,9 +104,18 @@ public sealed class RelayApiKeyAuthenticatorTests
     }
 
     [Fact]
-    public async Task Stable_endpoint_and_mixed_oauth_credentials_are_rejected()
+    public async Task Stable_endpoint_rejects_api_keys_but_device_endpoint_prefers_api_key_over_bearer_header()
     {
-        var handler = new StubHandler((_, _) => throw new InvalidOperationException("Control Plane must not be called."));
+        var handler = new StubHandler(async (request, cancellationToken) =>
+        {
+            var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+            Assert.Contains(ApiKey, body, StringComparison.Ordinal);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new RelayApiKeyAuthenticationResult(
+                    "agt_target", "owner-123", ["mcp:read"]))
+            };
+        });
         var factory = new StubClientFactory(handler);
         var options = new RelayOptions { InternalApiKey = "internal-key" };
 
@@ -112,14 +123,16 @@ public sealed class RelayApiKeyAuthenticatorTests
             SecureRequest($"?api_key={ApiKey}"), null, factory, options, CancellationToken.None);
         Assert.Equal(RelayApiKeyAuthenticationStatus.Unauthorized, stable.Status);
         Assert.Equal("api_key_requires_device_endpoint", stable.FailureReason);
+        Assert.Equal(0, handler.CallCount);
 
         var mixedContext = SecureRequest($"?api_key={ApiKey}");
         mixedContext.Request.Headers.Authorization = "Bearer oauth-token";
         var mixed = await RelayApiKeyAuthenticator.AuthenticateAsync(
             mixedContext, "agt_target", factory, options, CancellationToken.None);
-        Assert.Equal(RelayApiKeyAuthenticationStatus.Unauthorized, mixed.Status);
-        Assert.Equal("multiple_credentials_supplied", mixed.FailureReason);
-        Assert.Equal(0, handler.CallCount);
+        Assert.Equal(RelayApiKeyAuthenticationStatus.Authenticated, mixed.Status);
+        Assert.Equal("agt_target", mixed.Principal?.FindFirst("agent_id")?.Value);
+        Assert.True(mixed.Principal?.HasScope("mcp:read"));
+        Assert.Equal(1, handler.CallCount);
     }
 
     [Fact]

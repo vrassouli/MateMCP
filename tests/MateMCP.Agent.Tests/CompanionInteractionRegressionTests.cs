@@ -20,7 +20,10 @@ public sealed class CompanionInteractionRegressionTests
         Assert.Contains("Api.RenewDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
         Assert.Contains("Api.RevokeDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
         Assert.Contains("Api.DeleteDeviceApiKeyAsync(Device.Id)", apiKeyPanel, StringComparison.Ordinal);
-        Assert.Contains("Uri.EscapeDataString(result.ApiKey)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("Uri.EscapeDataString(apiKey)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("BuildApiKeyUrl(result.ApiKey)", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("/api-key", apiKeyPanel, StringComparison.Ordinal);
+        Assert.Contains("without an OAuth login", apiKeyPanel, StringComparison.Ordinal);
         Assert.Contains("IssuedKeyId = string.IsNullOrWhiteSpace(result.KeyId) ? null : result.KeyId;", apiKeyPanel, StringComparison.Ordinal);
         Assert.Contains("Device.ApiKeyId", apiKeyPanel, StringComparison.Ordinal);
         Assert.Contains("string.Equals(Device.ApiKeyId, IssuedKeyId, StringComparison.Ordinal)", apiKeyPanel, StringComparison.Ordinal);

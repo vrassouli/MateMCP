@@ -21,6 +21,9 @@ public sealed class RelayApiKeyRequestTests
         Assert.Contains("Referrer-Policy", relayProgram, StringComparison.Ordinal);
         Assert.Contains("context.Response.Headers.CacheControl = \"no-store\"", relayProgram, StringComparison.Ordinal);
         Assert.Contains("RelayApiKeyAuthenticator.AuthenticateAsync", relayProgram, StringComparison.Ordinal);
+        Assert.Contains("app.MapMethods(\"/mcp/{deviceId?}/{authMode?}\"", relayProgram, StringComparison.Ordinal);
+        Assert.Contains("string.Equals(authMode, \"api-key\"", relayProgram, StringComparison.Ordinal);
+        Assert.Contains("if (!useApiKeyAuthentication)", relayProgram, StringComparison.Ordinal);
         Assert.Contains("RelayApiKeyRequest.RemoveApiKey(context.Request.Query)", relayProgram, StringComparison.Ordinal);
         Assert.Contains("$request_method $uri $server_protocol", nginx, StringComparison.Ordinal);
         Assert.DoesNotContain("$request_uri", nginx, StringComparison.OrdinalIgnoreCase);
