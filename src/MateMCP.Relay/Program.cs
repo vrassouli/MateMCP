@@ -13,6 +13,7 @@ using OpenIddict.Abstractions;
 using OpenIddict.Validation.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
+RelayLoggingConfiguration.Configure(builder.Logging);
 builder.Services.Configure<RelayOptions>(builder.Configuration.GetSection(RelayOptions.SectionName));
 builder.Services.AddSingleton<RelayInstanceIdentity>();
 builder.Services.AddSingleton<AgentRegistry>();
