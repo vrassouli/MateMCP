@@ -22,7 +22,7 @@
     {
         <div class="device-api-key-issued">
             <strong>MCP URL with API key</strong>
-            <div class="muted">This URL grants access to the configured permissions of this device. Share it only with trusted AI providers.</div>
+            <div class="muted">Connects directly without an OAuth login and grants the permissions configured for this device. Share it only with trusted AI providers.</div>
             <code class="device-api-key-url">@IssuedUrl</code>
             <div class="actions">
                 <Button Text="Copy MCP link" OnClick="CopyUrlAsync" Disabled="@Busy" />
@@ -131,6 +131,17 @@
     private bool HasApiKeyRecord => Device.ApiKeyStatus is "active" or "revoked";
 
     private bool CanIssueKey => Uri.TryCreate(Device.McpUrl, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps;
+    private string BuildApiKeyUrl(string apiKey)
+    {
+        var uri = new Uri(Device.McpUrl, UriKind.Absolute);
+        var endpoint = new UriBuilder(uri)
+        {
+            Path = $"{uri.AbsolutePath.TrimEnd('/')}/api-key",
+            Query = string.Empty,
+            Fragment = string.Empty
+        };
+        return $"{endpoint.Uri.GetLeftPart(UriPartial.Path)}?api_key={Uri.EscapeDataString(apiKey)}";
+    }
 
     private string StatusText => Device.ApiKeyStatus switch
     {
@@ -202,7 +213,7 @@
             Message = null;
             IssuedAt = result.CreatedAt;
             IssuedKeyId = result.KeyId;
-            IssuedUrl = $"{Device.McpUrl}?api_key={Uri.EscapeDataString(result.ApiKey)}";
+            IssuedUrl = BuildApiKeyUrl(result.ApiKey);
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
         {
@@ -259,7 +270,7 @@
                 : await Api.CreateDeviceApiKeyAsync(Device.Id);
             IssuedAt = result.CreatedAt;
             IssuedKeyId = string.IsNullOrWhiteSpace(result.KeyId) ? null : result.KeyId;
-            IssuedUrl = $"{Device.McpUrl}?api_key={Uri.EscapeDataString(result.ApiKey)}";
+            IssuedUrl = BuildApiKeyUrl(result.ApiKey);
             Message = renew
                 ? "The previous key has been invalidated. The new link is active."
                 : "API key created. The new link is active.";

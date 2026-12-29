@@ -284,7 +284,7 @@ app.Map("/relay/agent/{deviceId}", async (HttpContext context, string deviceId, 
     }
 });
 
-app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PATCH", "OPTIONS"], async (HttpContext context, string? deviceId, AgentRegistry registry, IHttpClientFactory clients, AgentActivityReporter activity) =>
+app.MapMethods("/mcp/{deviceId?}/{authMode?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PATCH", "OPTIONS"], async (HttpContext context, string? deviceId, string? authMode, AgentRegistry registry, IHttpClientFactory clients, AgentActivityReporter activity) =>
 {
     if (HttpMethods.IsOptions(context.Request.Method))
     {
@@ -292,13 +292,18 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
         return Results.NoContent();
     }
 
+    var apiKeyOnlyEndpoint = string.Equals(authMode, "api-key", StringComparison.OrdinalIgnoreCase);
+    if (authMode is not null && !apiKeyOnlyEndpoint) return Results.NotFound();
+    if (apiKeyOnlyEndpoint && string.IsNullOrWhiteSpace(deviceId)) return Results.NotFound();
+
     var stableEndpoint = string.IsNullOrEmpty(deviceId);
     var hasApiKey = RelayApiKeyRequest.HasApiKey(context.Request);
+    var useApiKeyAuthentication = hasApiKey || apiKeyOnlyEndpoint;
     var apiKeyAuthenticated = false;
     string? apiKeyFailureReason = null;
     ClaimsPrincipal? principal;
 
-    if (hasApiKey)
+    if (useApiKeyAuthentication)
     {
         var outcome = await RelayApiKeyAuthenticator.AuthenticateAsync(
             context,
@@ -374,9 +379,9 @@ app.MapMethods("/mcp/{deviceId?}", ["GET", "HEAD", "POST", "DELETE", "PUT", "PAT
             reason,
             resolvedDeviceId ?? "none",
             stableEndpoint,
-            hasApiKey,
+            useApiKeyAuthentication,
             relayInstance.InstanceId);
-        if (!hasApiKey)
+        if (!useApiKeyAuthentication)
         {
             context.Response.Headers.WWWAuthenticate = stableEndpoint
                 ? OAuthDiscovery.BearerChallenge(publicBaseUrl, options.OAuthScopes)
