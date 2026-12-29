@@ -169,7 +169,7 @@ public sealed class AgentApiClient : IDisposable
             Kind = 0,
             AllowedTools = allowedTools
         }, Json, ct);
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessOrThrowProblemAsync(response, ct);
     }
 
     public async Task<UserSecretInfo?> UpdateSecretMetadataAsync(string name, string? description,
@@ -181,8 +181,45 @@ public sealed class AgentApiClient : IDisposable
             Kind = 0,
             AllowedTools = allowedTools
         }, Json, ct);
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessOrThrowProblemAsync(response, ct);
         return await response.Content.ReadFromJsonAsync<UserSecretInfo>(Json, ct);
+    }
+
+    internal static async Task EnsureSuccessOrThrowProblemAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.IsSuccessStatusCode) return;
+
+        string? detail = null;
+        try
+        {
+            var body = await response.Content.ReadAsStringAsync(ct);
+            if (!string.IsNullOrWhiteSpace(body))
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var key in new[] { "detail", "error", "title" })
+                    {
+                        if (doc.RootElement.TryGetProperty(key, out var prop) && prop.ValueKind == JsonValueKind.String)
+                        {
+                            var candidate = prop.GetString()?.Trim();
+                            if (!string.IsNullOrWhiteSpace(candidate))
+                            {
+                                detail = candidate.Length <= 300 ? candidate : candidate[..300];
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or HttpRequestException or IOException)
+        {
+            // Fall back to the standard HTTP status description below.
+        }
+
+        var message = detail ?? $"Response status code does not indicate success: {(int)response.StatusCode} ({response.ReasonPhrase}).";
+        throw new HttpRequestException(message, null, response.StatusCode);
     }
 
     public async Task DeleteSecretAsync(string name, CancellationToken ct = default)
