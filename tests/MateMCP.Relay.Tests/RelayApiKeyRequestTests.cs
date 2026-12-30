@@ -25,6 +25,9 @@ public sealed class RelayApiKeyRequestTests
         Assert.Contains("string.Equals(authMode, \"api-key\"", relayProgram, StringComparison.Ordinal);
         Assert.Contains("if (!useApiKeyAuthentication)", relayProgram, StringComparison.Ordinal);
         Assert.Contains("RelayApiKeyRequest.RemoveApiKey(context.Request.Query)", relayProgram, StringComparison.Ordinal);
+        Assert.Contains("SessionId = RelayRequest.ResolveSessionId(headers, clientIdentity.HasVerifiedGrant)", relayProgram, StringComparison.Ordinal);
+        Assert.Contains("HasVerifiedGrant = clientIdentity.HasVerifiedGrant", relayProgram, StringComparison.Ordinal);
+        Assert.DoesNotContain("!apiKeyAuthenticated && clientIdentity.HasVerifiedGrant", relayProgram, StringComparison.Ordinal);
         Assert.Contains("$request_method $uri $server_protocol", nginx, StringComparison.Ordinal);
         Assert.DoesNotContain("$request_uri", nginx, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("$args", nginx, StringComparison.OrdinalIgnoreCase);
@@ -97,14 +100,24 @@ public sealed class RelayApiKeyRequestTests
         var principal = RelayApiKeyRequest.CreatePrincipal(new RelayApiKeyAuthenticationResult(
             "agt_device_1",
             "owner-123",
-            ["mcp:read", "mcp:write"]));
+            ["mcp:read", "mcp:write"],
+            "0123456789abcdef0123456789abcdef"));
 
         Assert.True(principal.Identity?.IsAuthenticated);
         Assert.Equal("MateMCP.ApiKey", principal.Identity?.AuthenticationType);
         Assert.Equal("owner-123", principal.FindFirstValue(OpenIddictConstants.Claims.Subject));
         Assert.Equal("agt_device_1", principal.FindFirstValue("agent_id"));
+        Assert.Equal(RelayApiKeyRequest.ClientId, principal.FindFirstValue("matemcp_client_id"));
+        Assert.Equal(RelayApiKeyRequest.ClientDisplayName, principal.FindFirstValue("matemcp_client_name"));
+        Assert.Equal("api_key:agt_device_1:0123456789abcdef0123456789abcdef", principal.FindFirstValue("matemcp_authorization_id"));
         Assert.True(principal.HasScope("mcp:read"));
         Assert.True(principal.HasScope("mcp:write"));
         Assert.False(principal.HasScope("mcp:shell"));
+
+        var legacyPrincipal = RelayApiKeyRequest.CreatePrincipal(new RelayApiKeyAuthenticationResult(
+            "agt_device_1",
+            "owner-123",
+            ["mcp:read"]));
+        Assert.Null(legacyPrincipal.FindFirstValue("matemcp_authorization_id"));
     }
 }
