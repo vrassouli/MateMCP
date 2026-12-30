@@ -171,6 +171,7 @@ public sealed class AgentApiKeyEndpointsTests
         using (var authJson = JsonDocument.Parse(await firstAuthentication.Content.ReadAsStringAsync()))
         {
             Assert.Equal("agt_target", authJson.RootElement.GetProperty("agentId").GetString());
+            Assert.Equal(first.KeyId, authJson.RootElement.GetProperty("keyId").GetString());
             Assert.Contains("mcp:read", authJson.RootElement.GetProperty("scopes").EnumerateArray().Select(x => x.GetString()));
         }
 

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Primitives;
 using MateMCP.Agent.Configuration;
 using MateMCP.Agent.Context;
+using MateMCP.Agent.Desktop;
 using MateMCP.Agent.Security;
 using MateMCP.Agent.Relay;
 using AgentRelayRequest = MateMCP.Agent.Relay.RelayRequest;
@@ -221,15 +222,68 @@ public sealed class MultiClientIsolationIntegrationTests
         Assert.Equal(first.SessionId, echoed.SessionId);
         Assert.Null(echoed.ResourceSessionId);
 
-        var apiKey = McpClientIdentity.FromPrincipal(RelayApiKeyRequest.CreatePrincipal(
+        var legacyApiKey = McpClientIdentity.FromPrincipal(RelayApiKeyRequest.CreatePrincipal(
             new RelayApiKeyAuthenticationResult("agent", "owner", ["mcp"])));
-        var unscoped = await Forward("api-key", apiKey);
-        var forged = await Forward("api-key-marker", apiKey, first.SessionId);
-        Assert.False(apiKey.HasVerifiedGrant);
+        var unscoped = await Forward("api-key-legacy", legacyApiKey);
+        var forged = await Forward("api-key-legacy-marker", legacyApiKey, first.SessionId);
+        Assert.False(legacyApiKey.HasVerifiedGrant);
         Assert.False(unscoped.HasVerifiedGrant);
         Assert.Equal(unscoped.SessionId, unscoped.ResourceSessionId);
         Assert.Equal(forged.SessionId, forged.ResourceSessionId);
         Assert.NotEqual(first.SessionId, forged.SessionId);
+
+        var apiKey = McpClientIdentity.FromPrincipal(RelayApiKeyRequest.CreatePrincipal(
+            new RelayApiKeyAuthenticationResult("agt_target", "owner", ["mcp:read", "mcp:write"], "0123456789abcdef0123456789abcdef")));
+        var renewedApiKey = McpClientIdentity.FromPrincipal(RelayApiKeyRequest.CreatePrincipal(
+            new RelayApiKeyAuthenticationResult("agt_target", "owner", ["mcp:read", "mcp:write"], "fedcba9876543210fedcba9876543210")));
+        var apiWindowList = await Forward("api-window-list", apiKey);
+        var apiWindowFocus = await Forward("api-window-focus", apiKey);
+        var apiScreenCapture = await Forward("api-screen-capture", apiKey);
+        var apiRelease = await Forward("api-release", apiKey);
+        var apiExplicit = await Forward("api-explicit", apiKey, "explicit-api-session");
+        var apiRenewedCall = await Forward("api-renewed", renewedApiKey);
+
+        Assert.True(apiKey.HasVerifiedGrant);
+        Assert.Equal(RelayApiKeyRequest.ClientDisplayName, apiWindowList.ClientName);
+        Assert.Equal(apiWindowList.ClientKey, apiWindowFocus.ClientKey);
+        Assert.NotEqual(apiWindowList.SessionId, apiWindowFocus.SessionId);
+        Assert.Null(apiWindowList.ResourceSessionId);
+        Assert.Null(apiWindowFocus.ResourceSessionId);
+        Assert.Null(apiScreenCapture.ResourceSessionId);
+        Assert.Null(apiRelease.ResourceSessionId);
+        Assert.Equal("explicit-api-session", apiExplicit.ResourceSessionId);
+        Assert.NotEqual(apiWindowList.ClientKey, apiRenewedCall.ClientKey);
+        Assert.NotEqual(apiWindowList.ClientKey, first.ClientKey);
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "matemcp-api-key-lease-tests", Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var computerUse = new ComputerUseSessionManager(tempDir);
+            var listed = computerUse.Touch("view", "visible windows", apiWindowList);
+            Assert.Equal(RelayApiKeyRequest.ClientDisplayName, listed.OwnerClientName);
+
+            computerUse.EnsureAvailable(apiWindowFocus);
+            var focused = computerUse.Touch("input", "Activate window", apiWindowFocus);
+            Assert.Equal(listed.SessionId, focused.SessionId);
+
+            var captured = computerUse.Touch("view", "Capture window", apiScreenCapture);
+            Assert.Equal(listed.SessionId, captured.SessionId);
+
+            var oauthConflict = Assert.Throws<InvalidOperationException>(() => computerUse.EnsureAvailable(first));
+            Assert.Contains(RelayApiKeyRequest.ClientDisplayName, oauthConflict.Message, StringComparison.Ordinal);
+            Assert.Throws<UnauthorizedAccessException>(() => computerUse.Release(first));
+            Assert.Throws<InvalidOperationException>(() => computerUse.EnsureAvailable(apiRenewedCall));
+            Assert.Throws<UnauthorizedAccessException>(() => computerUse.Release(apiRenewedCall));
+            Assert.Throws<InvalidOperationException>(() => computerUse.EnsureAvailable(apiExplicit));
+
+            computerUse.Release(apiRelease);
+            computerUse.EnsureAvailable(first);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
     }
 
     private static McpClientIdentity CreateIdentity(string clientId, string grantId, string name)

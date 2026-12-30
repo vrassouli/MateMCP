@@ -599,7 +599,7 @@ public sealed record RelayRequest(
     public string SessionId { get; init; } = ResolveSessionId(Headers);
     public bool HasVerifiedGrant { get; init; }
 
-    // Only the authenticated OAuth path may opt into grant-scoped resource ownership.
+    // Only authenticated OAuth grants and verified per-device API keys may opt into grant-scoped resource ownership.
     // Without a verified grant, a reserved marker supplied by the caller is normalized
     // like any other unsupported session identifier, never promoted to grant scope.
     internal static string ResolveSessionId(Dictionary<string, string[]> headers, bool hasVerifiedGrant = false)

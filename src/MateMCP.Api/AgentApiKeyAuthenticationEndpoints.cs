@@ -57,7 +57,8 @@ public static class AgentApiKeyAuthenticationEndpoints
             return Results.Ok(new AgentApiKeyAuthenticationResult(
                 apiKey.AgentDevice.PublicId,
                 apiKey.AgentDevice.OwnerId.ToString(),
-                scopes));
+                scopes,
+                apiKey.KeyId));
         });
     }
 
@@ -70,4 +71,4 @@ public static class AgentApiKeyAuthenticationEndpoints
 }
 
 public sealed record AgentApiKeyAuthenticationRequest(string AgentId, string ApiKey);
-public sealed record AgentApiKeyAuthenticationResult(string AgentId, string OwnerId, string[] Scopes);
+public sealed record AgentApiKeyAuthenticationResult(string AgentId, string OwnerId, string[] Scopes, string? KeyId = null);

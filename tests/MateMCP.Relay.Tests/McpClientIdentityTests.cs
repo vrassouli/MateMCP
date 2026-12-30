@@ -39,14 +39,38 @@ public sealed class McpClientIdentityTests
     }
 
     [Fact]
-    public void Api_key_and_legacy_principals_do_not_have_verified_grant_identity()
+    public void Api_key_with_verified_key_id_has_stable_grant_identity_that_rotates_on_renewal()
     {
-        var apiKey = McpClientIdentity.FromPrincipal(RelayApiKeyRequest.CreatePrincipal(
+        var first = McpClientIdentity.FromPrincipal(RelayApiKeyRequest.CreatePrincipal(
+            new RelayApiKeyAuthenticationResult("agt_1", "owner", ["mcp:read"], "key-1")));
+        var repeat = McpClientIdentity.FromPrincipal(RelayApiKeyRequest.CreatePrincipal(
+            new RelayApiKeyAuthenticationResult("agt_1", "owner", ["mcp:read"], "key-1")));
+        var renewed = McpClientIdentity.FromPrincipal(RelayApiKeyRequest.CreatePrincipal(
+            new RelayApiKeyAuthenticationResult("agt_1", "owner", ["mcp:read"], "key-2")));
+        var otherDevice = McpClientIdentity.FromPrincipal(RelayApiKeyRequest.CreatePrincipal(
+            new RelayApiKeyAuthenticationResult("agt_2", "owner", ["mcp:read"], "key-1")));
+        var oauth = McpClientIdentity.FromPrincipal(Principal("chatgpt-client", "grant-1", "ChatGPT"));
+
+        Assert.True(first.HasVerifiedGrant);
+        Assert.Equal(RelayApiKeyRequest.ClientDisplayName, first.ClientName);
+        Assert.StartsWith("mcp_", first.ClientKey, StringComparison.Ordinal);
+        Assert.Equal(36, first.ClientKey.Length);
+        Assert.Equal(first.ClientKey, repeat.ClientKey);
+        Assert.NotEqual(first.ClientKey, renewed.ClientKey);
+        Assert.NotEqual(first.ClientKey, otherDevice.ClientKey);
+        Assert.NotEqual(first.ClientKey, oauth.ClientKey);
+    }
+
+    [Fact]
+    public void Legacy_api_key_without_key_id_and_legacy_oauth_principals_do_not_have_verified_grant_identity()
+    {
+        var apiKeyWithoutId = McpClientIdentity.FromPrincipal(RelayApiKeyRequest.CreatePrincipal(
             new RelayApiKeyAuthenticationResult("agent", "owner", ["mcp"])));
         var legacy = McpClientIdentity.FromPrincipal(new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim("sub", "owner"), new Claim("client_id", "client")], "Bearer")));
 
-        Assert.False(apiKey.HasVerifiedGrant);
+        Assert.False(apiKeyWithoutId.HasVerifiedGrant);
+        Assert.Equal(RelayApiKeyRequest.ClientDisplayName, apiKeyWithoutId.ClientName);
         Assert.False(legacy.HasVerifiedGrant);
     }
 

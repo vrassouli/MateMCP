@@ -6,6 +6,7 @@ using OpenIddict.Abstractions;
 
 public sealed class RelayApiKeyAuthenticatorTests
 {
+    private const string ApiKeyId = "0123456789abcdef0123456789abcdef";
     private const string ApiKey = "mmcp_0123456789abcdef0123456789abcdef.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
     [Fact]
@@ -22,7 +23,7 @@ public sealed class RelayApiKeyAuthenticatorTests
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = JsonContent.Create(new RelayApiKeyAuthenticationResult(
-                    "agt_target", "owner-123", ["mcp:read", "mcp:write"]))
+                    "agt_target", "owner-123", ["mcp:read", "mcp:write"], ApiKeyId))
             };
         });
         var context = SecureRequest($"?api_key={Uri.EscapeDataString(ApiKey)}");
@@ -37,6 +38,8 @@ public sealed class RelayApiKeyAuthenticatorTests
         Assert.Equal(RelayApiKeyAuthenticationStatus.Authenticated, result.Status);
         var principal = Assert.IsType<System.Security.Claims.ClaimsPrincipal>(result.Principal);
         Assert.Equal("agt_target", principal.FindFirst("agent_id")?.Value);
+        Assert.Equal(RelayApiKeyRequest.ClientDisplayName, principal.FindFirst("matemcp_client_name")?.Value);
+        Assert.Equal($"api_key:agt_target:{ApiKeyId}", principal.FindFirst("matemcp_authorization_id")?.Value);
         Assert.True(principal.HasScope("mcp:read"));
         Assert.True(principal.HasScope("mcp:write"));
         Assert.False(principal.HasScope("mcp:shell"));
@@ -84,7 +87,7 @@ public sealed class RelayApiKeyAuthenticatorTests
     {
         var handler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         {
-            Content = JsonContent.Create(new RelayApiKeyAuthenticationResult("agt_other", "owner-123", ["mcp:read"]))
+            Content = JsonContent.Create(new RelayApiKeyAuthenticationResult("agt_other", "owner-123", ["mcp:read"], ApiKeyId))
         }));
         var factory = new StubClientFactory(handler);
         var options = new RelayOptions { InternalApiKey = "internal-key" };
@@ -113,7 +116,7 @@ public sealed class RelayApiKeyAuthenticatorTests
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = JsonContent.Create(new RelayApiKeyAuthenticationResult(
-                    "agt_target", "owner-123", ["mcp:read"]))
+                    "agt_target", "owner-123", ["mcp:read"], ApiKeyId))
             };
         });
         var factory = new StubClientFactory(handler);

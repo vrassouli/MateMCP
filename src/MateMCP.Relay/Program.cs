@@ -500,8 +500,8 @@ app.MapMethods("/mcp/{deviceId?}/{authMode?}", ["GET", "HEAD", "POST", "DELETE",
         clientIdentity.ClientKey,
         clientIdentity.ClientName)
     {
-        SessionId = RelayRequest.ResolveSessionId(headers, !apiKeyAuthenticated && clientIdentity.HasVerifiedGrant),
-        HasVerifiedGrant = !apiKeyAuthenticated && clientIdentity.HasVerifiedGrant
+        SessionId = RelayRequest.ResolveSessionId(headers, clientIdentity.HasVerifiedGrant),
+        HasVerifiedGrant = clientIdentity.HasVerifiedGrant
     };
 
     RelayResponse response;
