@@ -1050,10 +1050,38 @@ else
             await CloseSecretEditorAsync();
             ResetSecretEditor();
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.BadRequest
+            or System.Net.HttpStatusCode.NotFound
+            or System.Net.HttpStatusCode.Conflict
+            or System.Net.HttpStatusCode.UnprocessableEntity
+            or System.Net.HttpStatusCode.NotImplemented)
         {
             SecretValue = string.Empty;
-            SecretEditorError = "Could not save the secret. Check that the local Agent is running and matches this Companion version.";
+            SecretEditorError = string.IsNullOrWhiteSpace(ex.Message)
+                ? $"Could not save the secret (HTTP {(int)ex.StatusCode!.Value})."
+                : $"Could not save the secret: {ex.Message}";
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is not null)
+        {
+            SecretValue = string.Empty;
+            SecretEditorError = string.IsNullOrWhiteSpace(ex.Message)
+                ? $"Could not save the secret (HTTP {(int)ex.StatusCode.Value}). Check the Agent logs for details."
+                : $"Could not save the secret (HTTP {(int)ex.StatusCode.Value}): {ex.Message}";
+        }
+        catch (HttpRequestException)
+        {
+            SecretValue = string.Empty;
+            SecretEditorError = "Could not reach the local Agent. Check that the local Agent is running and try again.";
+        }
+        catch (TaskCanceledException)
+        {
+            SecretValue = string.Empty;
+            SecretEditorError = "Saving the secret timed out while waiting for the local Agent. Check that the Agent is responsive and try again.";
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            SecretValue = string.Empty;
+            SecretEditorError = "The local Agent returned an unexpected response while saving the secret. Check that Companion and Agent versions match.";
         }
     }
 

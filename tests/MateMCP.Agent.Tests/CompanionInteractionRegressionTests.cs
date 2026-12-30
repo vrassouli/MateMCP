@@ -575,6 +575,25 @@ public sealed class CompanionInteractionRegressionTests
         Assert.Contains("CodeVerifier", enrollment, StringComparison.Ordinal);
         Assert.Contains("127.0.0.1", enrollment, StringComparison.Ordinal);
     }
+    [Fact]
+    public void Companion_secret_save_surfaces_agent_error_details_instead_of_generic_version_mismatch()
+    {
+        var root = FindRepositoryRoot();
+        var client = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Services", "AgentApiClient.cs"));
+        var main = File.ReadAllText(Path.Combine(root, "src", "MateMCP.Agent.Companion", "Components", "Main.razor"));
+
+        Assert.Contains("await EnsureSuccessOrThrowProblemAsync(response, ct);", client, StringComparison.Ordinal);
+        Assert.Contains("EnsureSuccessOrThrowProblemAsync(HttpResponseMessage response, CancellationToken ct)", client, StringComparison.Ordinal);
+        Assert.Contains("\"detail\", \"error\", \"title\"", client, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "Could not save the secret. Check that the local Agent is running and matches this Companion version.",
+            main,
+            StringComparison.Ordinal);
+        Assert.Contains("Could not save the secret: {ex.Message}", main, StringComparison.Ordinal);
+        Assert.Contains("Could not reach the local Agent. Check that the local Agent is running and try again.", main, StringComparison.Ordinal);
+        Assert.Contains("Saving the secret timed out while waiting for the local Agent.", main, StringComparison.Ordinal);
+    }
+
     private static string FindRepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
